@@ -56,7 +56,7 @@ jobs:
   # technorousseau/tcrcyclingclub, deploy/docker-compose.yml.
   deploy:
     needs: build
-    if: github.ref == 'refs/heads/main' && vars.EC2_INSTANCE_ID != ''
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment: production
     steps:

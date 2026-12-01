@@ -76,6 +76,12 @@ test('import, puis relance sans doublons', () => {
   assert.equal(u.expenses[0].amount_cents, 1250);
   assert.equal(repo.previewNextNumber('2026-12-01'), '2026-030'); // plancher 2026 déjà à 29
 
+  // Détail du temps : lié à la facture ; sinon, temps facturé hors app pendant la période
+  assert.deepEqual(repo.invoiceTimeDetail(inv.id).map((d) => d.date), ['2026-10-02']);
+  getDb().exec(`UPDATE time_entries SET invoice_id = NULL, billed_externally = 1 WHERE harvest_id = 100; UPDATE invoices SET period_start = '2026-10-01', period_end = '2026-10-31' WHERE id = ${inv.id}`);
+  assert.deepEqual(repo.invoiceTimeDetail(inv.id).map((d) => d.date), ['2026-10-02', '2026-10-15']);
+  getDb().exec(`UPDATE time_entries SET invoice_id = ${inv.id}, billed_externally = 0 WHERE harvest_id = 100`);
+
   const again = importHarvest(data, { paidBefore: '2026-01-01', apply: true });
   assert.deepEqual(again.created, { clients: 0, projects: 0, invoices: 0, time: 0, expenses: 0 });
   assert.equal((getDb().prepare('SELECT count(*) AS c FROM time_entries').get() as { c: number }).c, 4);

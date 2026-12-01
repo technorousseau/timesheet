@@ -1,0 +1,91 @@
+---
+import Layout from '../layouts/Layout.astro';
+import { getSetting, setSetting, listTaxProfiles, saveTaxProfileRates, type Company, type InvoiceSettings } from '../lib/repo.ts';
+import { str, int, withMessage } from '../lib/form.ts';
+import { parseRatePercent } from '../lib/money.ts';
+import { todayLocal } from '../lib/dates.ts';
+
+if (Astro.request.method === 'POST') {
+  const fd = await Astro.request.formData();
+  const section = str(fd, 'section');
+  if (section === 'entreprise') {
+    setSetting('company', { name: str(fd, 'name'), address: str(fd, 'address').replace(/\r\n/g, '\n'), neq: str(fd, 'neq'), email: str(fd, 'email') });
+    setSetting('tax_numbers', { TPS: str(fd, 'TPS'), TVQ: str(fd, 'TVQ'), TVH: str(fd, 'TVH') });
+  } else if (section === 'facture') {
+    const inv = getSetting<InvoiceSettings>('invoice');
+    const year = todayLocal().slice(0, 4);
+    setSetting('invoice', { ...inv, subject: str(fd, 'subject'), notes: str(fd, 'notes').replace(/\r\n/g, '\n'), floor: { ...inv.floor, [year]: Math.max(0, int(fd, 'floor')) } });
+  } else if (section === 'taxes') {
+    for (const p of listTaxProfiles()) {
+      const rates: Record<string, number> = {};
+      for (const t of p.taxes) {
+        const r = parseRatePercent(str(fd, `rate_${p.id}_${t.code}`));
+        if (r === null) return Astro.redirect(withMessage('/reglages', `Taux illisible pour ${p.name} ${t.code}.`, 'err'), 303);
+        rates[t.code] = r;
+      }
+      saveTaxProfileRates(p.id, rates);
+    }
+  }
+  return Astro.redirect(withMessage('/reglages', 'Réglages enregistrés. Les factures déjà créées ne changent pas.'), 303);
+}
+const company = getSetting<Company>('company');
+const numbers = getSetting<Record<string, string>>('tax_numbers');
+const inv = getSetting<InvoiceSettings>('invoice');
+const year = todayLocal().slice(0, 4);
+const profiles = listTaxProfiles();
+const pct = (r: number) => (r / 1000).toString().replace('.', ',');
+---
+<Layout title="Réglages">
+  <h1>Réglages</h1>
+
+  <h2>Entreprise</h2>
+  <form method="post" class="card">
+    <input type="hidden" name="section" value="entreprise" />
+    <div class="grid2">
+      <label>Raison sociale <input name="name" value={company.name} required /></label>
+      <label>NEQ <input name="neq" value={company.neq} /></label>
+      <label>Adresse <textarea name="address">{company.address}</textarea></label>
+      <label>Courriel <input name="email" type="email" value={company.email} /></label>
+      <label>No TPS <input name="TPS" value={numbers.TPS} /></label>
+      <label>No TVQ <input name="TVQ" value={numbers.TVQ} /></label>
+      <label>No TVH (même que TPS) <input name="TVH" value={numbers.TVH} /></label>
+    </div>
+    <p><button type="submit">Enregistrer</button></p>
+  </form>
+
+  <h2>Factures</h2>
+  <form method="post" class="card">
+    <input type="hidden" name="section" value="facture" />
+    <div class="grid2">
+      <label>Sujet par défaut <input name="subject" value={inv.subject} /></label>
+      <label>Dernier numéro utilisé hors de l'app en {year} (Harvest) <input name="floor" type="number" min="0" value={inv.floor?.[year] ?? 0} /></label>
+    </div>
+    <label>Notes au bas des factures <textarea name="notes" rows="4">{inv.notes}</textarea></label>
+    <p class="muted">Numérotation : {year}-NNN, remise à 001 chaque année.</p>
+    <p><button type="submit">Enregistrer</button></p>
+  </form>
+
+  <h2>Taux de taxes</h2>
+  <form method="post" class="card">
+    <input type="hidden" name="section" value="taxes" />
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Profil</th><th>Taxes (%)</th></tr></thead>
+        <tbody>
+          {profiles.map((p) => (
+            <tr>
+              <td>{p.name}</td>
+              <td class="row">
+                {p.taxes.length === 0 ? <span class="muted">aucune</span> : p.taxes.map((t) => (
+                  <label>{t.labelFr} <input name={`rate_${p.id}_${t.code}`} value={pct(t.rate)} inputmode="decimal" style="width:6em" /></label>
+                ))}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+    <p class="muted">Chaque client choisit un profil. Une facture garde les taux en vigueur à sa création.</p>
+    <p><button type="submit">Enregistrer les taux</button></p>
+  </form>
+</Layout>

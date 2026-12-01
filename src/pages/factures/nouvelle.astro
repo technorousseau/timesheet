@@ -1,0 +1,85 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import { listClients, draftPreview, createDraftInvoice, previewNextNumber, getClient } from '../../lib/repo.ts';
+import { formatMoney, formatHours, formatRatePercent } from '../../lib/money.ts';
+import { isIsoDate, previousMonth, todayLocal } from '../../lib/dates.ts';
+import { intParam, str, withMessage } from '../../lib/form.ts';
+
+const today = todayLocal();
+const q = Astro.url.searchParams;
+const prev = previousMonth(today);
+
+if (Astro.request.method === 'POST') {
+  const fd = await Astro.request.formData();
+  const clientId = intParam(str(fd, 'client'));
+  const du = str(fd, 'du'), au = str(fd, 'au'), emise = str(fd, 'emise');
+  const back = `/factures/nouvelle?client=${clientId}&du=${du}&au=${au}&emise=${emise}`;
+  if (!isIsoDate(du) || !isIsoDate(au) || !isIsoDate(emise) || du > au) return Astro.redirect(withMessage(back, 'Dates invalides.', 'err'), 303);
+  try {
+    const id = createDraftInvoice(clientId, du, au, emise);
+    return Astro.redirect(withMessage(`/factures/${id}`, 'Brouillon créé. Vérifie-le, puis émets-le.'), 303);
+  } catch (e) {
+    return Astro.redirect(withMessage(back, (e as Error).message, 'err'), 303);
+  }
+}
+
+const clients = listClients();
+const clientId = intParam(q.get('client') ?? '') || clients[0]?.id || 0;
+const du = isIsoDate(q.get('du')) ? q.get('du')! : prev.start;
+const au = isIsoDate(q.get('au')) ? q.get('au')! : prev.end;
+const emise = isIsoDate(q.get('emise')) ? q.get('emise')! : today;
+const client = getClient(clientId);
+const preview = client ? draftPreview(clientId, du, au) : null;
+const lines = preview?.lines ?? [];
+const totals = preview?.totals;
+---
+<Layout title="Nouvelle facture">
+  <p><a href="/factures">← Factures</a></p>
+  <h1>Nouvelle facture</h1>
+  <form method="get" class="card">
+    <div class="row">
+      <label>Client
+        <select name="client">
+          {clients.map((c) => <option value={c.id} selected={c.id === clientId}>{c.name}</option>)}
+        </select>
+      </label>
+      <label>Du <input type="date" name="du" value={du} /></label>
+      <label>Au <input type="date" name="au" value={au} /></label>
+      <label>Date d'émission <input type="date" name="emise" value={emise} /></label>
+      <button class="secondary" type="submit">Voir</button>
+    </div>
+    <p class="muted">Par défaut : le mois précédent au complet. Seuls le temps et les dépenses refacturables pas encore facturés sont inclus.</p>
+  </form>
+
+  {client && preview && totals && (
+    lines.length === 0 ? (
+      <p class="card">Rien à facturer pour {client.name} entre le {du} et le {au}.</p>
+    ) : (
+      <div class="card">
+        <h2 style="margin-top:0">Aperçu · {previewNextNumber(emise)} · {client.name}</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Ligne</th><th class="num">Qté</th><th class="num">Prix</th><th class="num">Montant</th></tr></thead>
+            <tbody>
+              {lines.map((l) => (
+                <tr><td>{l.description}</td><td class="num">{l.kind === 'service' ? formatHours(l.minutes) + ' h' : '1'}</td><td class="num">{formatMoney(l.unitPriceCents)}</td><td class="num">{formatMoney(l.amountCents)}</td></tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr><td colspan="3">Sous-total</td><td class="num">{formatMoney(totals.subtotalCents)}</td></tr>
+              {totals.taxes.map((t) => <tr><td colspan="3">{t.labelFr} ({formatRatePercent(t.rate)})</td><td class="num">{formatMoney(t.amountCents)}</td></tr>)}
+              <tr><td colspan="3">Total</td><td class="num">{formatMoney(totals.totalCents)}</td></tr>
+            </tfoot>
+          </table>
+        </div>
+        <form method="post">
+          <input type="hidden" name="client" value={clientId} />
+          <input type="hidden" name="du" value={du} />
+          <input type="hidden" name="au" value={au} />
+          <input type="hidden" name="emise" value={emise} />
+          <button type="submit">Créer le brouillon</button>
+        </form>
+      </div>
+    )
+  )}
+</Layout>

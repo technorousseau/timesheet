@@ -1,0 +1,28 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import ProjectFields from '../../components/ProjectFields.astro';
+import { getProject, saveProject } from '../../lib/repo.ts';
+import { projectFromForm } from '../../lib/validate.ts';
+import { intParam, withMessage } from '../../lib/form.ts';
+
+const id = intParam(Astro.params.id);
+const project = getProject(id);
+if (!project) return Astro.redirect(withMessage('/clients', 'Projet introuvable.', 'err'), 303);
+
+if (Astro.request.method === 'POST') {
+  const p = projectFromForm(await Astro.request.formData(), project.client_id);
+  if (typeof p === 'string') return Astro.redirect(withMessage(`/projets/${id}`, p, 'err'), 303);
+  saveProject({ ...p, id });
+  return Astro.redirect(withMessage(`/clients/${project.client_id}`, 'Projet enregistré.'), 303);
+}
+---
+<Layout title={project.name}>
+  <p><a href={`/clients/${project.client_id}`}>← {project.client_name}</a></p>
+  <h1>{project.name}</h1>
+  <form method="post" class="card">
+    <ProjectFields project={project} />
+    <label class="check"><input type="checkbox" name="archived" checked={!!project.archived} /> Archivé (n'apparaît plus dans la feuille de temps)</label>
+    <p class="muted">Changer le taux ne modifie pas les factures déjà créées : chaque facture garde ses taux.</p>
+    <p><button type="submit">Enregistrer</button></p>
+  </form>
+</Layout>

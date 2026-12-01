@@ -1,0 +1,23 @@
+---
+import { listTaxProfiles, type Client } from '../lib/repo.ts';
+interface Props {
+  client?: Client;
+}
+const { client } = Astro.props;
+const profiles = listTaxProfiles();
+---
+<div class="grid2">
+  <label>Nom <input name="name" required value={client?.name} /></label>
+  <label>Profil de taxes
+    <select name="tax_profile_id">
+      {profiles.map((p) => <option value={p.id} selected={(client?.tax_profile_id ?? 1) === p.id}>{p.name}</option>)}
+    </select>
+  </label>
+  <label>Adresse (une ligne par ligne de la facture) <textarea name="address">{client?.address}</textarea></label>
+  <div class="grid2">
+    <label>Téléphone <input name="phone" value={client?.phone} /></label>
+    <label>À l'attention de <input name="attention" value={client?.attention} placeholder="Prénom Nom, Prénom Nom" /></label>
+    <label>Courriel de facturation <input name="email" type="email" value={client?.email} /></label>
+    <label>Délai de paiement (jours) <input name="terms_days" type="number" min="0" max="120" value={client?.terms_days ?? 30} /></label>
+  </div>
+</div>

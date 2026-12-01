@@ -1,0 +1,49 @@
+---
+import Layout from '../layouts/Layout.astro';
+import { checkCredentials, createSession, recordFailure, tooManyFailures, userCount, SESSION_COOKIE } from '../lib/auth.ts';
+import { str } from '../lib/form.ts';
+
+let error = '';
+const retourRaw = Astro.url.searchParams.get('retour') ?? '/temps';
+// Seulement un chemin local (pas de redirection ouverte vers un autre site).
+const retour = /^\/(?!\/)[^\\]*$/.test(retourRaw) ? retourRaw : '/temps';
+const ip = Astro.request.headers.get('x-forwarded-for')?.split(',')[0].trim() || Astro.clientAddress;
+
+if (Astro.request.method === 'POST') {
+  const fd = await Astro.request.formData();
+  if (tooManyFailures(ip)) {
+    error = 'Trop de tentatives. Réessaie dans 15 minutes.';
+  } else {
+    const user = checkCredentials(str(fd, 'username'), String(fd.get('password') ?? ''), str(fd, 'code'));
+    if (user) {
+      const { token, expires } = createSession(user.id);
+      Astro.cookies.set(SESSION_COOKIE, token, {
+        httpOnly: true,
+        secure: import.meta.env.PROD,
+        sameSite: 'strict',
+        path: '/',
+        expires,
+      });
+      return Astro.redirect(retour, 303);
+    }
+    recordFailure(ip);
+    error = 'Identifiants ou code invalides.';
+  }
+}
+const noUser = userCount() === 0;
+---
+<Layout title="Connexion" nav={false}>
+  <div class="login card">
+    <h1>Feuilles de temps</h1>
+    {noUser && (
+      <p class="flash err">Aucun compte. Sur le serveur : <code>docker compose exec -it timesheet node scripts/create-user.ts</code></p>
+    )}
+    {error && <p class="flash err" role="alert">{error}</p>}
+    <form method="post">
+      <label>Utilisateur <input name="username" autocomplete="username" required autofocus /></label>
+      <label>Mot de passe <input name="password" type="password" autocomplete="current-password" required /></label>
+      <label>Code à 6 chiffres <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" required /></label>
+      <button type="submit">Se connecter</button>
+    </form>
+  </div>
+</Layout>

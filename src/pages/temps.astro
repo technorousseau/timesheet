@@ -1,0 +1,175 @@
+---
+import Layout from '../layouts/Layout.astro';
+import { listProjects, weekEntries, projectsWithTime, setDayMinutes, getProject } from '../lib/repo.ts';
+import { tx } from '../lib/db.ts';
+import { addDays, isIsoDate, mondayOf, shortDay, todayLocal, weekDays, formatLong } from '../lib/dates.ts';
+import { formatHours, parseHours } from '../lib/money.ts';
+import { intParam, withMessage } from '../lib/form.ts';
+
+const today = todayLocal();
+const q = Astro.url.searchParams;
+const monday = mondayOf(isIsoDate(q.get('semaine')) ? q.get('semaine')! : today);
+const days = weekDays(monday);
+const sunday = days[6];
+const self = `/temps?semaine=${monday}`;
+
+if (Astro.request.method === 'POST') {
+  const fd = await Astro.request.formData();
+  const rows = fd.getAll('row').map((v) => intParam(String(v))).filter(Boolean);
+  const bad: string[] = [];
+  const changes: [number, string, number][] = [];
+  for (const pid of rows) {
+    if (!getProject(pid)) continue;
+    for (const d of days) {
+      const raw = fd.get(`h_${pid}_${d}`);
+      if (raw === null) continue; // cellule verrouillée (facturée)
+      const s = String(raw).trim();
+      const minutes = s === '' ? 0 : parseHours(s);
+      if (minutes === null || minutes > 24 * 60) bad.push(`${s} (${shortDay(d)})`);
+      else changes.push([pid, d, minutes]);
+    }
+  }
+  if (bad.length) return Astro.redirect(withMessage(self, `Heures illisibles : ${bad.join(', ')}. Exemples valides : 7,5 · 7:30 · 7h30.`, 'err'), 303);
+  tx(() => {
+    for (const [pid, d, m] of changes) setDayMinutes(pid, d, m);
+  });
+  return Astro.redirect(withMessage(self, 'Semaine enregistrée.'), 303);
+}
+
+const entries = weekEntries(monday, sunday);
+const active = listProjects();
+const rowIds = new Set<number>(entries.keys());
+for (const v of q.getAll('ajout')) {
+  const id = intParam(v);
+  if (id) rowIds.add(id);
+}
+if (q.get('copier')) for (const id of projectsWithTime(addDays(monday, -7), addDays(monday, -1))) rowIds.add(id);
+const rows = [...rowIds]
+  .map((id) => getProject(id))
+  .filter((p): p is NonNullable<typeof p> => !!p)
+  .sort((a, b) => `${a.client_name} ${a.name}`.localeCompare(`${b.client_name} ${b.name}`, 'fr'));
+const addable = active.filter((p) => !rowIds.has(p.id));
+const dayTotal = (d: string) => rows.reduce((s, p) => s + (entries.get(p.id)?.get(d)?.minutes ?? 0), 0);
+const rowTotal = (pid: number) => days.reduce((s, d) => s + (entries.get(pid)?.get(d)?.minutes ?? 0), 0);
+const weekTotal = days.reduce((s, d) => s + dayTotal(d), 0);
+const cellValue = (m: number | undefined) => (m ? formatHours(m) : '');
+const keepAdds = [...rowIds].filter((id) => !entries.has(id)).map((id) => `&ajout=${id}`).join('');
+---
+<Layout title="Temps">
+  <div class="spread">
+    <h1>Semaine du {formatLong(monday)}</h1>
+    <div class="row">
+      <a class="button secondary" href={`/temps?semaine=${addDays(monday, -7)}`}>← Précédente</a>
+      <a class="button secondary" href="/temps">Cette semaine</a>
+      <a class="button secondary" href={`/temps?semaine=${addDays(monday, 7)}`}>Suivante →</a>
+    </div>
+  </div>
+
+  {active.length === 0 ? (
+    <p class="card">Aucun projet actif. Commence par <a href="/clients">ajouter un client et un projet</a>.</p>
+  ) : (
+    <>
+      <form method="post" class="week" id="week">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Client · projet</th>
+                {days.map((d) => <th class:list={['num', { today: d === today }]}>{shortDay(d)}</th>)}
+                <th class="num">Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.length === 0 && (
+                <tr><td colspan="9" class="muted">Aucune ligne cette semaine. Ajoute un projet ci-dessous ou copie les lignes de la semaine passée.</td></tr>
+              )}
+              {rows.map((p) => (
+                <tr>
+                  <td>
+                    <input type="hidden" name="row" value={p.id} />
+                    <strong>{p.client_name}</strong><br /><span class="muted">{p.name}{p.role_title ? ` · ${p.role_title}` : ''}</span>
+                  </td>
+                  {days.map((d) => {
+                    const c = entries.get(p.id)?.get(d);
+                    return c?.locked ? (
+                      <td class:list={['num locked', { today: d === today }]} title="Déjà facturé">{cellValue(c.minutes)} 🔒</td>
+                    ) : (
+                      <td class:list={['num', { today: d === today }]}>
+                        <input class="h" name={`h_${p.id}_${d}`} value={cellValue(c?.minutes)} inputmode="decimal" aria-label={`${p.client_name} ${p.name} ${shortDay(d)}`} title={c?.notes || undefined} data-day={d} data-row={p.id} />
+                      </td>
+                    );
+                  })}
+                  <td class="num" data-rowtotal={p.id}>{formatHours(rowTotal(p.id))}</td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr>
+                <td>Total</td>
+                {days.map((d) => <td class="num" data-daytotal={d}>{formatHours(dayTotal(d))}</td>)}
+                <td class="num" id="weektotal">{formatHours(weekTotal)}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+        {rows.length > 0 && <button type="submit">Enregistrer la semaine</button>}
+      </form>
+
+      <h2>Ajouter une ligne</h2>
+      <div class="row">
+        {addable.length > 0 && (
+          <form method="get" class="row">
+            <input type="hidden" name="semaine" value={monday} />
+            {[...rowIds].filter((id) => !entries.has(id)).map((id) => <input type="hidden" name="ajout" value={id} />)}
+            <label>Projet
+              <select name="ajout" required>
+                {addable.map((p) => <option value={p.id}>{p.client_name} · {p.name}</option>)}
+              </select>
+            </label>
+            <button class="secondary" type="submit">Ajouter</button>
+          </form>
+        )}
+        <a class="button secondary" href={`/temps?semaine=${monday}&copier=1${keepAdds}`}>Copier les lignes de la semaine passée</a>
+      </div>
+      <p class="muted">Saisie : 7,5 ou 7:30 ou 7h30. Une case vide efface le temps du jour. Les cases 🔒 sont déjà facturées.</p>
+    </>
+  )}
+</Layout>
+
+<script>
+  // Totaux en direct pendant la saisie (le serveur recalcule de toute façon).
+  const parse = (s: string): number => {
+    const v = s.trim().toLowerCase().replace(/\s/g, '');
+    if (!v) return 0;
+    const hm = v.match(/^(\d{1,2})[:h](\d{1,2})?$/);
+    if (hm) return parseInt(hm[1], 10) + (hm[2] ? parseInt(hm[2], 10) / 60 : 0);
+    const n = parseFloat(v.replace(',', '.'));
+    return Number.isFinite(n) ? n : 0;
+  };
+  const fmt = (n: number) => n.toLocaleString('fr-CA', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const form = document.getElementById('week');
+  form?.addEventListener('input', () => {
+    const inputs = [...form.querySelectorAll<HTMLInputElement>('input.h')];
+    const byDay = new Map<string, number>();
+    const byRow = new Map<string, number>();
+    for (const i of inputs) {
+      const v = parse(i.value);
+      byDay.set(i.dataset.day!, (byDay.get(i.dataset.day!) ?? 0) + v);
+      byRow.set(i.dataset.row!, (byRow.get(i.dataset.row!) ?? 0) + v);
+    }
+    const locked = form.querySelectorAll('td.locked').length;
+    if (locked) return; // semaine en partie facturée : totaux mis à jour à l'enregistrement
+    let total = 0;
+    byDay.forEach((v, d) => {
+      total += v;
+      const el = form.querySelector(`[data-daytotal="${d}"]`);
+      if (el) el.textContent = fmt(v);
+    });
+    byRow.forEach((v, r) => {
+      const el = form.querySelector(`[data-rowtotal="${r}"]`);
+      if (el) el.textContent = fmt(v);
+    });
+    const wt = document.getElementById('weektotal');
+    if (wt) wt.textContent = fmt(total);
+  });
+</script>

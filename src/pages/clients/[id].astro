@@ -1,0 +1,65 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import ClientFields from '../../components/ClientFields.astro';
+import ProjectFields from '../../components/ProjectFields.astro';
+import { getClient, listProjects, saveClient, saveProject } from '../../lib/repo.ts';
+import { clientFromForm, projectFromForm } from '../../lib/validate.ts';
+import { intParam, str, withMessage } from '../../lib/form.ts';
+import { formatMoney } from '../../lib/money.ts';
+
+const id = intParam(Astro.params.id);
+const client = getClient(id);
+if (!client) return Astro.redirect(withMessage('/clients', 'Client introuvable.', 'err'), 303);
+const self = `/clients/${id}`;
+
+if (Astro.request.method === 'POST') {
+  const fd = await Astro.request.formData();
+  if (str(fd, 'action') === 'projet') {
+    const p = projectFromForm(fd, id);
+    if (typeof p === 'string') return Astro.redirect(withMessage(self, p, 'err'), 303);
+    saveProject(p);
+    return Astro.redirect(withMessage(self, 'Projet ajouté.'), 303);
+  }
+  const c = clientFromForm(fd);
+  if (typeof c === 'string') return Astro.redirect(withMessage(self, c, 'err'), 303);
+  saveClient({ ...c, id });
+  return Astro.redirect(withMessage(self, 'Client enregistré.'), 303);
+}
+const projects = listProjects({ clientId: id, includeArchived: true });
+---
+<Layout title={client.name}>
+  <p><a href="/clients">← Clients</a></p>
+  <h1>{client.name}</h1>
+
+  <h2>Projets</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Projet</th><th>Titre du poste</th><th class="num">Taux</th><th class="hide-sm">Libellé de facture</th></tr></thead>
+      <tbody>
+        {projects.length === 0 && <tr><td colspan="4" class="muted">Aucun projet. Ajoute-en un ci-dessous pour saisir du temps.</td></tr>}
+        {projects.map((p) => (
+          <tr>
+            <td><a href={`/projets/${p.id}`}>{p.name}</a>{p.archived ? <span class="badge void"> archivé</span> : null}</td>
+            <td>{p.role_title}</td>
+            <td class="num">{formatMoney(p.hourly_rate_cents)}/h</td>
+            <td class="hide-sm muted">{p.invoice_label}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  </div>
+
+  <form method="post" class="card">
+    <input type="hidden" name="action" value="projet" />
+    <h2 style="margin-top:0">Nouveau projet</h2>
+    <ProjectFields />
+    <p><button type="submit">Ajouter le projet</button></p>
+  </form>
+
+  <h2>Fiche du client</h2>
+  <form method="post" class="card">
+    <ClientFields client={client} />
+    <label class="check"><input type="checkbox" name="archived" checked={!!client.archived} /> Archivé (masqué des listes, l'historique reste)</label>
+    <p><button type="submit">Enregistrer</button></p>
+  </form>
+</Layout>

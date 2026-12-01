@@ -1,0 +1,50 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import ExpenseFields from '../../components/ExpenseFields.astro';
+import { getExpense, removeExpense, saveExpense } from '../../lib/repo.ts';
+import { expenseFromForm } from '../../lib/expenseForm.ts';
+import { saveReceipt, dropReceipt } from '../../lib/receipts.ts';
+import { intParam, str, withMessage } from '../../lib/form.ts';
+
+const id = intParam(Astro.params.id);
+const expense = getExpense(id);
+if (!expense) return Astro.redirect(withMessage('/depenses', 'Dépense introuvable.', 'err'), 303);
+const self = `/depenses/${id}`;
+const back = `/depenses?mois=${expense.date.slice(0, 7)}`;
+const locked = expense.invoice_id !== null;
+
+if (Astro.request.method === 'POST') {
+  if (locked) return Astro.redirect(withMessage(self, 'Dépense déjà facturée : non modifiable.', 'err'), 303);
+  const fd = await Astro.request.formData();
+  if (str(fd, 'action') === 'supprimer') {
+    if (removeExpense(id)) await dropReceipt(expense.receipt_file);
+    return Astro.redirect(withMessage(back, 'Dépense supprimée.'), 303);
+  }
+  const e = expenseFromForm(fd);
+  if (typeof e === 'string') return Astro.redirect(withMessage(self, e, 'err'), 303);
+  const r = await saveReceipt(fd.get('receipt'));
+  if (typeof r === 'string') return Astro.redirect(withMessage(self, r, 'err'), 303);
+  if (r) await dropReceipt(expense.receipt_file);
+  saveExpense({ ...e, id, receipt_file: r?.file ?? expense.receipt_file, receipt_name: r?.name ?? expense.receipt_name });
+  return Astro.redirect(withMessage(`/depenses?mois=${e.date.slice(0, 7)}`, 'Dépense enregistrée.'), 303);
+}
+---
+<Layout title="Dépense">
+  <p><a href={back}>← Dépenses</a></p>
+  <h1>Dépense du {expense.date}</h1>
+  {expense.receipt_file && <p>Reçu : <a href={`/depenses/${id}/recu`} target="_blank" rel="noopener">{expense.receipt_name || 'ouvrir'}</a></p>}
+  {locked ? (
+    <p class="card">Cette dépense est sur une facture ; elle n'est plus modifiable. Pour la corriger, supprime le brouillon ou annule la facture.</p>
+  ) : (
+    <>
+      <form method="post" enctype="multipart/form-data" class="card">
+        <ExpenseFields expense={expense} />
+        <p><button type="submit">Enregistrer</button></p>
+      </form>
+      <form method="post" onsubmit="return confirm('Supprimer cette dépense et son reçu ?')">
+        <input type="hidden" name="action" value="supprimer" />
+        <button class="danger" type="submit">Supprimer</button>
+      </form>
+    </>
+  )}
+</Layout>

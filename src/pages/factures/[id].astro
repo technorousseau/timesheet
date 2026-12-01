@@ -1,0 +1,129 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import { getInvoice, updateDraft, setInvoiceStatus, discardDraft, invoiceTimeDetail, STATUS_LABELS } from '../../lib/repo.ts';
+import { formatMoney, formatHours, parseMoney, formatRatePercent } from '../../lib/money.ts';
+import { isIsoDate, todayLocal } from '../../lib/dates.ts';
+import { intParam, str, withMessage } from '../../lib/form.ts';
+
+const id = intParam(Astro.params.id);
+const inv = getInvoice(id);
+if (!inv) return Astro.redirect(withMessage('/factures', 'Facture introuvable.', 'err'), 303);
+const self = `/factures/${id}`;
+
+if (Astro.request.method === 'POST') {
+  const fd = await Astro.request.formData();
+  const action = str(fd, 'action');
+  try {
+    if (action === 'enregistrer') {
+      const issueDate = str(fd, 'issue_date'), due = str(fd, 'due_date');
+      if (!isIsoDate(issueDate) || !isIsoDate(due)) throw new Error('Dates invalides.');
+      const lines = inv.lines.map((l) => {
+        const price = parseMoney(str(fd, `price_${l.id}`));
+        if (price === null) throw new Error(`Prix illisible pour « ${l.description} ».`);
+        return { id: l.id, description: str(fd, `desc_${l.id}`) || l.description, unitPriceCents: price };
+      });
+      updateDraft(id, { subject: str(fd, 'subject'), notes: str(fd, 'notes').replace(/\r\n/g, '\n'), issueDate, dueDate: due, lines });
+      return Astro.redirect(withMessage(self, 'Brouillon enregistré.'), 303);
+    }
+    if (action === 'emettre') {
+      setInvoiceStatus(id, 'issued');
+      return Astro.redirect(withMessage(self, `Facture ${inv.number} émise. Télécharge le PDF et envoie-le au client.`), 303);
+    }
+    if (action === 'payee') {
+      const d = str(fd, 'paid_date');
+      setInvoiceStatus(id, 'paid', isIsoDate(d) ? d : todayLocal());
+      return Astro.redirect(withMessage(self, 'Paiement noté.'), 303);
+    }
+    if (action === 'impayee') {
+      setInvoiceStatus(id, 'issued');
+      return Astro.redirect(withMessage(self, 'Remise à « émise ».'), 303);
+    }
+    if (action === 'annuler') {
+      setInvoiceStatus(id, 'void');
+      return Astro.redirect(withMessage(self, 'Facture annulée. Son temps et ses dépenses sont de nouveau à facturer.'), 303);
+    }
+    if (action === 'supprimer') {
+      discardDraft(id);
+      return Astro.redirect(withMessage('/factures', 'Brouillon supprimé. Le temps et les dépenses sont de nouveau à facturer.'), 303);
+    }
+  } catch (e) {
+    return Astro.redirect(withMessage(self, (e as Error).message, 'err'), 303);
+  }
+}
+const draft = inv.status === 'draft';
+const detail = invoiceTimeDetail(id);
+const money = (c: number) => (c / 100).toFixed(2).replace('.', ',');
+const hours = inv.lines.filter((l) => l.kind === 'service').reduce((s, l) => s + l.minutes, 0);
+---
+<Layout title={`Facture ${inv.number}`}>
+  <p><a href="/factures">← Factures</a></p>
+  <div class="spread">
+    <h1>Facture {inv.number} · {inv.bill_to.name} <span class:list={['badge', { paid: inv.status === 'paid', void: inv.status === 'void' }]}>{STATUS_LABELS[inv.status]}</span></h1>
+    <a class="button secondary" href={`/factures/${id}/pdf`} target="_blank" rel="noopener">PDF</a>
+  </div>
+  <p class="muted">Période du {inv.period_start} au {inv.period_end} · {formatHours(hours)} h</p>
+
+  <form method="post" class="card">
+    <input type="hidden" name="action" value="enregistrer" />
+    <div class="grid2">
+      <label>Date d'émission <input type="date" name="issue_date" value={inv.issue_date} disabled={!draft} /></label>
+      <label>Échéance <input type="date" name="due_date" value={inv.due_date} disabled={!draft} /></label>
+      <label>Sujet <input name="subject" value={inv.subject} disabled={!draft} /></label>
+    </div>
+    <div class="table-wrap" style="margin-top:16px">
+      <table>
+        <thead><tr><th>Type</th><th>Description</th><th class="num">Qté</th><th class="num">Prix unitaire</th><th class="num">Montant</th></tr></thead>
+        <tbody>
+          {inv.lines.map((l) => (
+            <tr>
+              <td>{l.kind === 'service' ? 'Service' : 'Dépense'}{!l.taxable && <span class="muted"> (non taxable)</span>}</td>
+              <td>{draft ? <input name={`desc_${l.id}`} value={l.description} style="width:100%" /> : l.description}</td>
+              <td class="num">{l.kind === 'service' ? formatHours(l.minutes) : '1'}</td>
+              <td class="num">{draft ? <input name={`price_${l.id}`} value={money(l.unitPriceCents)} inputmode="decimal" style="width:7em;text-align:right" /> : formatMoney(l.unitPriceCents)}</td>
+              <td class="num">{formatMoney(l.amountCents)}</td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot>
+          <tr><td colspan="4">Sous-total</td><td class="num">{formatMoney(inv.subtotal_cents)}</td></tr>
+          {inv.taxes.map((t) => <tr><td colspan="4">{t.labelFr} {t.number && <span class="muted">({t.number})</span>} · {formatRatePercent(t.rate)}</td><td class="num">{formatMoney(t.amountCents)}</td></tr>)}
+          <tr><td colspan="4">Montant dû</td><td class="num">{formatMoney(inv.total_cents)}</td></tr>
+        </tfoot>
+      </table>
+    </div>
+    <label>Notes (bas de la facture) <textarea name="notes" disabled={!draft}>{inv.notes}</textarea></label>
+    {draft && <p><button type="submit">Enregistrer le brouillon</button> <span class="muted">Les totaux et taxes se recalculent.</span></p>}
+  </form>
+
+  <div class="row">
+    {draft && (
+      <>
+        <form method="post" onsubmit="return confirm('Émettre la facture ? Elle ne sera plus modifiable.')"><input type="hidden" name="action" value="emettre" /><button type="submit">Émettre la facture</button></form>
+        <form method="post" onsubmit="return confirm('Supprimer ce brouillon ?')"><input type="hidden" name="action" value="supprimer" /><button class="danger" type="submit">Supprimer le brouillon</button></form>
+      </>
+    )}
+    {inv.status === 'issued' && (
+      <>
+        <form method="post" class="row"><input type="hidden" name="action" value="payee" /><label>Payée le <input type="date" name="paid_date" value={todayLocal()} /></label><button type="submit">Marquer payée</button></form>
+        <form method="post" onsubmit="return confirm('Annuler cette facture ? Le numéro reste utilisé ; le temps redevient à facturer.')"><input type="hidden" name="action" value="annuler" /><button class="danger" type="submit">Annuler la facture</button></form>
+      </>
+    )}
+    {inv.status === 'paid' && (
+      <form method="post"><input type="hidden" name="action" value="impayee" /><p>Payée le {inv.paid_date}. <button class="secondary" type="submit">Remettre à « émise »</button></p></form>
+    )}
+  </div>
+
+  {detail.length > 0 && (
+    <>
+      <h2>Détail du temps</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Date</th><th>Projet</th><th class="num">Heures</th><th>Notes</th></tr></thead>
+          <tbody>
+            {detail.map((d) => <tr><td>{d.date}</td><td>{d.project}</td><td class="num">{formatHours(d.minutes)}</td><td class="muted">{d.notes}</td></tr>)}
+          </tbody>
+        </table>
+      </div>
+    </>
+  )}
+</Layout>

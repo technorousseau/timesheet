@@ -1,0 +1,46 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import ClientFields from '../../components/ClientFields.astro';
+import { listClients, listProjects, listTaxProfiles, saveClient } from '../../lib/repo.ts';
+import { clientFromForm } from '../../lib/validate.ts';
+import { withMessage } from '../../lib/form.ts';
+
+if (Astro.request.method === 'POST') {
+  const c = clientFromForm(await Astro.request.formData());
+  if (typeof c === 'string') return Astro.redirect(withMessage('/clients', c, 'err'), 303);
+  const id = saveClient(c);
+  return Astro.redirect(withMessage(`/clients/${id}`, 'Client ajouté. Ajoute-lui un projet.'), 303);
+}
+const showArchived = Astro.url.searchParams.get('archives') === '1';
+const clients = listClients(showArchived);
+const projects = listProjects({ includeArchived: false });
+const profiles = new Map(listTaxProfiles().map((p) => [p.id, p.name]));
+---
+<Layout title="Clients">
+  <div class="spread">
+    <h1>Clients</h1>
+    <a href={showArchived ? '/clients' : '/clients?archives=1'}>{showArchived ? 'Masquer les archivés' : 'Voir les archivés'}</a>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Client</th><th>Projets actifs</th><th class="hide-sm">Taxes</th><th class="hide-sm">Délai</th></tr></thead>
+      <tbody>
+        {clients.length === 0 && <tr><td colspan="4" class="muted">Aucun client pour l'instant.</td></tr>}
+        {clients.map((c) => (
+          <tr>
+            <td><a href={`/clients/${c.id}`}>{c.name}</a>{c.archived ? <span class="badge void"> archivé</span> : null}</td>
+            <td>{projects.filter((p) => p.client_id === c.id).map((p) => p.name).join(', ') || <span class="muted">aucun</span>}</td>
+            <td class="hide-sm">{profiles.get(c.tax_profile_id)}</td>
+            <td class="hide-sm">Net {c.terms_days}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  </div>
+
+  <h2>Nouveau client</h2>
+  <form method="post" class="card">
+    <ClientFields />
+    <p><button type="submit">Ajouter le client</button></p>
+  </form>
+</Layout>

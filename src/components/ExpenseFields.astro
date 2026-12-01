@@ -1,0 +1,31 @@
+---
+import { EXPENSE_CATEGORIES, listProjects, type Expense } from '../lib/repo.ts';
+import { todayLocal } from '../lib/dates.ts';
+interface Props {
+  expense?: Expense;
+}
+const { expense } = Astro.props;
+const projects = listProjects({ includeArchived: !!expense });
+const money = (c: number | undefined) => (c === undefined ? '' : (c / 100).toFixed(2).replace('.', ','));
+---
+<div class="grid2">
+  <label>Date <input type="date" name="date" required value={expense?.date ?? todayLocal()} /></label>
+  <label>Client · projet
+    <select name="project_id" required>
+      {projects.map((p) => <option value={p.id} selected={expense?.project_id === p.id}>{p.client_name} · {p.name}</option>)}
+    </select>
+  </label>
+  <label>Catégorie
+    <select name="category">
+      {Object.entries(EXPENSE_CATEGORIES).map(([k, v]) => <option value={k} selected={expense?.category === k}>{v.fr}</option>)}
+    </select>
+  </label>
+  <label>Description <input name="description" value={expense?.description} placeholder="ex. Hôtel Québec, 2 nuits" /></label>
+  <label>Montant à refacturer, avant taxes ($) <input name="amount" required inputmode="decimal" value={money(expense?.amount_cents)} /></label>
+  <label>Taxes payées sur le reçu ($, pour tes CTI/RTI) <input name="tax_paid" inputmode="decimal" value={money(expense?.tax_paid_cents)} /></label>
+  <label>Reçu (PDF ou photo) <input type="file" name="receipt" accept="application/pdf,image/*" /></label>
+</div>
+<p class="row">
+  <label class="check"><input type="checkbox" name="billable" checked={expense ? !!expense.billable : true} /> Refacturable au client</label>
+  <label class="check"><input type="checkbox" name="taxable" checked={expense ? !!expense.taxable : true} /> Ajouter TPS/TVQ sur la facture</label>
+</p>

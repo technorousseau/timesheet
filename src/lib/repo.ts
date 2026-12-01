@@ -1,0 +1,513 @@
+// Accès aux données. Toutes les requêtes SQL de l'application sont ici.
+import { getDb, tx } from './db.ts';
+import { computeTotals, serviceLine, expenseLine, nextInvoiceNumber, renderLabel, dueDate, type InvoiceLine, type TaxDef, type TaxLine } from './invoice.ts';
+
+const db = () => getDb();
+type Row = Record<string, unknown>;
+
+// ---------- Réglages ----------
+
+export interface Company {
+  name: string;
+  address: string;
+  neq: string;
+  email: string;
+}
+export interface InvoiceSettings {
+  floor: Record<string, number>; // dernier numéro Harvest par année, ex. {"2026": 29}
+  subject: string;
+  notes: string;
+}
+
+export function getSetting<T>(key: string): T {
+  const row = db().prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined;
+  return (row ? JSON.parse(row.value) : {}) as T;
+}
+
+export function setSetting(key: string, value: unknown) {
+  db().prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, JSON.stringify(value));
+}
+
+// ---------- Profils de taxes ----------
+
+export interface TaxProfile {
+  id: number;
+  name: string;
+  taxes: TaxDef[];
+}
+
+export function listTaxProfiles(): TaxProfile[] {
+  return (db().prepare('SELECT * FROM tax_profiles ORDER BY id').all() as Row[]).map((r) => ({
+    id: r.id as number,
+    name: r.name as string,
+    taxes: JSON.parse(r.taxes as string),
+  }));
+}
+
+export function getTaxProfile(id: number): TaxProfile | undefined {
+  return listTaxProfiles().find((p) => p.id === id);
+}
+
+export function saveTaxProfileRates(id: number, rates: Record<string, number>) {
+  const p = getTaxProfile(id);
+  if (!p) return;
+  const taxes = p.taxes.map((t) => ({ ...t, rate: rates[t.code] ?? t.rate }));
+  db().prepare('UPDATE tax_profiles SET taxes = ? WHERE id = ?').run(JSON.stringify(taxes), id);
+}
+
+// ---------- Clients ----------
+
+export interface Client {
+  id: number;
+  name: string;
+  address: string;
+  phone: string;
+  attention: string;
+  email: string;
+  terms_days: number;
+  tax_profile_id: number;
+  archived: number;
+}
+
+export function listClients(includeArchived = false): Client[] {
+  return db()
+    .prepare(`SELECT * FROM clients ${includeArchived ? '' : 'WHERE archived = 0'} ORDER BY archived, name COLLATE NOCASE`)
+    .all() as unknown as Client[];
+}
+
+export function getClient(id: number): Client | undefined {
+  return db().prepare('SELECT * FROM clients WHERE id = ?').get(id) as unknown as Client | undefined;
+}
+
+export function saveClient(c: Omit<Client, 'id'> & { id?: number }): number {
+  const args = [c.name, c.address, c.phone, c.attention, c.email, c.terms_days, c.tax_profile_id, c.archived];
+  if (c.id) {
+    db().prepare('UPDATE clients SET name=?, address=?, phone=?, attention=?, email=?, terms_days=?, tax_profile_id=?, archived=? WHERE id=?').run(...args, c.id);
+    return c.id;
+  }
+  const r = db().prepare('INSERT INTO clients (name, address, phone, attention, email, terms_days, tax_profile_id, archived) VALUES (?,?,?,?,?,?,?,?)').run(...args);
+  return Number(r.lastInsertRowid);
+}
+
+// ---------- Projets ----------
+
+export interface Project {
+  id: number;
+  client_id: number;
+  name: string;
+  role_title: string;
+  hourly_rate_cents: number;
+  invoice_label: string;
+  archived: number;
+  client_name?: string;
+}
+
+export function listProjects(opts: { clientId?: number; includeArchived?: boolean } = {}): Project[] {
+  const where: string[] = [];
+  const args: (number | string)[] = [];
+  if (opts.clientId) {
+    where.push('p.client_id = ?');
+    args.push(opts.clientId);
+  }
+  if (!opts.includeArchived) where.push('p.archived = 0 AND c.archived = 0');
+  return db()
+    .prepare(
+      `SELECT p.*, c.name AS client_name FROM projects p JOIN clients c ON c.id = p.client_id
+       ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY p.archived, c.name COLLATE NOCASE, p.name COLLATE NOCASE`,
+    )
+    .all(...args) as unknown as Project[];
+}
+
+export function getProject(id: number): Project | undefined {
+  return db().prepare('SELECT p.*, c.name AS client_name FROM projects p JOIN clients c ON c.id = p.client_id WHERE p.id = ?').get(id) as unknown as Project | undefined;
+}
+
+export function saveProject(p: Omit<Project, 'id' | 'client_name'> & { id?: number }): number {
+  const args = [p.client_id, p.name, p.role_title, p.hourly_rate_cents, p.invoice_label, p.archived];
+  if (p.id) {
+    db().prepare('UPDATE projects SET client_id=?, name=?, role_title=?, hourly_rate_cents=?, invoice_label=?, archived=? WHERE id=?').run(...args, p.id);
+    return p.id;
+  }
+  const r = db().prepare('INSERT INTO projects (client_id, name, role_title, hourly_rate_cents, invoice_label, archived) VALUES (?,?,?,?,?,?)').run(...args);
+  return Number(r.lastInsertRowid);
+}
+
+// ---------- Temps ----------
+
+export interface Cell {
+  minutes: number;
+  locked: boolean; // au moins une entrée déjà facturée
+  notes: string;
+}
+
+/** Semaine : projet → date → cellule (somme des entrées du jour). */
+export function weekEntries(start: string, end: string): Map<number, Map<string, Cell>> {
+  const rows = db()
+    .prepare(
+      `SELECT project_id, date, sum(minutes) AS minutes, max(invoice_id IS NOT NULL) AS locked, group_concat(nullif(notes, ''), ' · ') AS notes
+       FROM time_entries WHERE date BETWEEN ? AND ? GROUP BY project_id, date`,
+    )
+    .all(start, end) as Row[];
+  const out = new Map<number, Map<string, Cell>>();
+  for (const r of rows) {
+    const pid = r.project_id as number;
+    if (!out.has(pid)) out.set(pid, new Map());
+    out.get(pid)!.set(r.date as string, { minutes: r.minutes as number, locked: !!r.locked, notes: (r.notes as string) ?? '' });
+  }
+  return out;
+}
+
+/** Projets ayant du temps dans la semaine précédente (pour « copier les lignes »). */
+export function projectsWithTime(start: string, end: string): number[] {
+  return (db().prepare('SELECT DISTINCT project_id FROM time_entries WHERE date BETWEEN ? AND ?').all(start, end) as Row[]).map((r) => r.project_id as number);
+}
+
+/**
+ * Remplace le temps non facturé d'un projet pour un jour par une seule entrée.
+ * Les entrées déjà facturées ne sont jamais touchées.
+ */
+export function setDayMinutes(projectId: number, date: string, minutes: number, notes?: string) {
+  const d = db();
+  const locked = d.prepare('SELECT count(*) AS c FROM time_entries WHERE project_id = ? AND date = ? AND invoice_id IS NOT NULL').get(projectId, date) as { c: number };
+  if (locked.c > 0) return;
+  const current = d.prepare('SELECT sum(minutes) AS m, group_concat(nullif(notes, \'\'), \' · \') AS n FROM time_entries WHERE project_id = ? AND date = ?').get(projectId, date) as { m: number | null; n: string | null };
+  const newNotes = notes ?? current.n ?? '';
+  if ((current.m ?? 0) === minutes && (current.n ?? '') === newNotes) return;
+  d.prepare('DELETE FROM time_entries WHERE project_id = ? AND date = ? AND invoice_id IS NULL').run(projectId, date);
+  if (minutes > 0) d.prepare('INSERT INTO time_entries (project_id, date, minutes, notes) VALUES (?, ?, ?, ?)').run(projectId, date, minutes, newNotes);
+}
+
+// ---------- Dépenses ----------
+
+export const EXPENSE_CATEGORIES = {
+  transport: { fr: 'Transport', en: 'Transportation' },
+  hebergement: { fr: 'Hébergement', en: 'Lodging' },
+  restauration: { fr: 'Restauration', en: 'Meals' },
+  autres: { fr: 'Autres', en: 'Other' },
+} as const;
+export type ExpenseCategory = keyof typeof EXPENSE_CATEGORIES;
+
+export interface Expense {
+  id: number;
+  project_id: number;
+  date: string;
+  category: ExpenseCategory;
+  description: string;
+  amount_cents: number;
+  tax_paid_cents: number;
+  billable: number;
+  taxable: number;
+  receipt_file: string | null;
+  receipt_name: string | null;
+  invoice_id: number | null;
+  project_name?: string;
+  client_name?: string;
+  invoice_number?: string | null;
+}
+
+export function listExpenses(start: string, end: string): Expense[] {
+  return db()
+    .prepare(
+      `SELECT e.*, p.name AS project_name, c.name AS client_name, i.number AS invoice_number
+       FROM expenses e JOIN projects p ON p.id = e.project_id JOIN clients c ON c.id = p.client_id
+       LEFT JOIN invoices i ON i.id = e.invoice_id
+       WHERE e.date BETWEEN ? AND ? ORDER BY e.date DESC, e.id DESC`,
+    )
+    .all(start, end) as unknown as Expense[];
+}
+
+export function getExpense(id: number): Expense | undefined {
+  return db().prepare('SELECT * FROM expenses WHERE id = ?').get(id) as unknown as Expense | undefined;
+}
+
+export function saveExpense(e: Omit<Expense, 'id' | 'invoice_id'> & { id?: number }): number {
+  const args = [e.project_id, e.date, e.category, e.description, e.amount_cents, e.tax_paid_cents, e.billable, e.taxable, e.receipt_file, e.receipt_name];
+  if (e.id) {
+    db().prepare('UPDATE expenses SET project_id=?, date=?, category=?, description=?, amount_cents=?, tax_paid_cents=?, billable=?, taxable=?, receipt_file=?, receipt_name=? WHERE id=? AND invoice_id IS NULL').run(...args, e.id);
+    return e.id;
+  }
+  const r = db().prepare('INSERT INTO expenses (project_id, date, category, description, amount_cents, tax_paid_cents, billable, taxable, receipt_file, receipt_name) VALUES (?,?,?,?,?,?,?,?,?,?)').run(...args);
+  return Number(r.lastInsertRowid);
+}
+
+export function removeExpense(id: number): boolean {
+  return db().prepare('DELETE FROM expenses WHERE id = ? AND invoice_id IS NULL').run(id).changes > 0;
+}
+
+// ---------- Non facturé ----------
+
+export interface UnbilledProject {
+  project: Project;
+  minutes: number;
+  entryIds: number[];
+}
+
+export function unbilledFor(clientId: number, start: string, end: string): { projects: UnbilledProject[]; expenses: Expense[] } {
+  const entries = db()
+    .prepare(
+      `SELECT t.id, t.project_id, t.minutes FROM time_entries t JOIN projects p ON p.id = t.project_id
+       WHERE p.client_id = ? AND t.date BETWEEN ? AND ? AND t.invoice_id IS NULL AND t.billable = 1 ORDER BY t.date`,
+    )
+    .all(clientId, start, end) as Row[];
+  const byProject = new Map<number, UnbilledProject>();
+  for (const e of entries) {
+    const pid = e.project_id as number;
+    if (!byProject.has(pid)) byProject.set(pid, { project: getProject(pid)!, minutes: 0, entryIds: [] });
+    const u = byProject.get(pid)!;
+    u.minutes += e.minutes as number;
+    u.entryIds.push(e.id as number);
+  }
+  const expenses = db()
+    .prepare(
+      `SELECT e.*, p.name AS project_name FROM expenses e JOIN projects p ON p.id = e.project_id
+       WHERE p.client_id = ? AND e.date BETWEEN ? AND ? AND e.invoice_id IS NULL AND e.billable = 1 ORDER BY e.date`,
+    )
+    .all(clientId, start, end) as unknown as Expense[];
+  return { projects: [...byProject.values()], expenses };
+}
+
+/** Total non facturé par client (toutes dates), pour le tableau de bord. */
+export function unbilledSummary(): { client_id: number; client_name: string; minutes: number; amount_cents: number; expenses_cents: number; oldest: string }[] {
+  return db()
+    .prepare(
+      `SELECT c.id AS client_id, c.name AS client_name,
+              coalesce(sum(t.minutes), 0) AS minutes,
+              coalesce(sum(round(t.minutes * p.hourly_rate_cents / 60.0)), 0) AS amount_cents,
+              (SELECT coalesce(sum(e.amount_cents), 0) FROM expenses e JOIN projects p2 ON p2.id = e.project_id
+                 WHERE p2.client_id = c.id AND e.invoice_id IS NULL AND e.billable = 1) AS expenses_cents,
+              min(t.date) AS oldest
+       FROM clients c JOIN projects p ON p.client_id = c.id
+       LEFT JOIN time_entries t ON t.project_id = p.id AND t.invoice_id IS NULL AND t.billable = 1
+       GROUP BY c.id HAVING minutes > 0 OR expenses_cents > 0 ORDER BY c.name COLLATE NOCASE`,
+    )
+    .all() as never;
+}
+
+// ---------- Factures ----------
+
+export type InvoiceStatus = 'draft' | 'issued' | 'paid' | 'void';
+export const STATUS_LABELS: Record<InvoiceStatus, string> = { draft: 'Brouillon', issued: 'Émise', paid: 'Payée', void: 'Annulée' };
+
+export interface BillTo {
+  name: string;
+  address: string;
+  phone: string;
+  attention: string;
+}
+
+export interface Invoice {
+  id: number;
+  number: string;
+  client_id: number;
+  status: InvoiceStatus;
+  period_start: string;
+  period_end: string;
+  issue_date: string;
+  due_date: string;
+  subject: string;
+  notes: string;
+  issuer: Company & { taxNumbers: Record<string, string> };
+  bill_to: BillTo;
+  taxes: TaxLine[];
+  subtotal_cents: number;
+  total_cents: number;
+  paid_date: string | null;
+  lines: (InvoiceLine & { id: number })[];
+  terms_days: number;
+}
+
+function rowToInvoice(r: Row): Invoice {
+  const lines = (db().prepare('SELECT * FROM invoice_lines WHERE invoice_id = ? ORDER BY position, id').all(r.id as number) as Row[]).map((l) => ({
+    id: l.id as number,
+    kind: l.kind as InvoiceLine['kind'],
+    description: l.description as string,
+    minutes: l.minutes as number,
+    unitPriceCents: l.unit_price_cents as number,
+    amountCents: l.amount_cents as number,
+    taxable: !!l.taxable,
+  }));
+  const issue = r.issue_date as string;
+  const due = r.due_date as string;
+  return {
+    ...(r as unknown as Invoice),
+    issuer: JSON.parse(r.issuer as string),
+    bill_to: JSON.parse(r.bill_to as string),
+    taxes: JSON.parse(r.taxes as string),
+    lines,
+    terms_days: Math.round((Date.parse(due) - Date.parse(issue)) / 86_400_000),
+  };
+}
+
+export function getInvoice(id: number): Invoice | undefined {
+  const r = db().prepare('SELECT * FROM invoices WHERE id = ?').get(id) as Row | undefined;
+  return r ? rowToInvoice(r) : undefined;
+}
+
+export function listInvoices(): (Omit<Invoice, 'lines' | 'issuer' | 'bill_to' | 'taxes'> & { client_name: string })[] {
+  return db()
+    .prepare('SELECT i.*, c.name AS client_name FROM invoices i JOIN clients c ON c.id = i.client_id ORDER BY i.issue_date DESC, i.number DESC')
+    .all() as never;
+}
+
+function taxDefsFor(clientId: number): TaxDef[] {
+  const client = getClient(clientId)!;
+  const profile = getTaxProfile(client.tax_profile_id);
+  const numbers = getSetting<Record<string, string>>('tax_numbers');
+  return (profile?.taxes ?? []).map((t) => ({ ...t, number: numbers[t.code] ?? '' }));
+}
+
+function nextNumber(year: number): string {
+  const all = (db().prepare('SELECT number FROM invoices').all() as Row[]).map((r) => r.number as string);
+  const floor = getSetting<InvoiceSettings>('invoice').floor?.[String(year)] ?? 0;
+  return nextInvoiceNumber(all, year, floor);
+}
+
+export function previewNextNumber(issueDate: string): string {
+  return nextNumber(parseInt(issueDate.slice(0, 4), 10));
+}
+
+function lineForProject(u: UnbilledProject, periodStart: string): InvoiceLine {
+  const p = u.project;
+  const desc = p.invoice_label
+    ? renderLabel(p.invoice_label, periodStart, { project: p.name, role: p.role_title })
+    : [p.role_title, p.name].filter(Boolean).join(' – ');
+  return serviceLine(desc, u.minutes, p.hourly_rate_cents);
+}
+
+function lineForExpense(e: Expense): InvoiceLine {
+  const cat = EXPENSE_CATEGORIES[e.category];
+  const desc = `${cat.fr} / ${cat.en}${e.description ? ' – ' + e.description : ''} (${e.date})`;
+  return expenseLine(desc, e.amount_cents, !!e.taxable);
+}
+
+/** Lignes et totaux qu'aurait une facture (aperçu et création utilisent le même calcul). */
+export function draftPreview(clientId: number, periodStart: string, periodEnd: string) {
+  const { projects, expenses } = unbilledFor(clientId, periodStart, periodEnd);
+  const lines = [...projects.map((u) => lineForProject(u, periodStart)), ...expenses.map(lineForExpense)];
+  return { projects, expenses, lines, totals: computeTotals(lines, taxDefsFor(clientId)) };
+}
+
+/** Crée un brouillon avec tout le temps et les dépenses non facturés du client pour la période. */
+export function createDraftInvoice(clientId: number, periodStart: string, periodEnd: string, issueDate: string): number {
+  return tx(() => {
+    const client = getClient(clientId);
+    if (!client) throw new Error('Client introuvable');
+    const { projects, expenses, lines, totals } = draftPreview(clientId, periodStart, periodEnd);
+    if (lines.length === 0) throw new Error('Rien à facturer pour cette période.');
+    const company = getSetting<Company>('company');
+    const inv = getSetting<InvoiceSettings>('invoice');
+    const billTo: BillTo = { name: client.name, address: client.address, phone: client.phone, attention: client.attention };
+    const r = db()
+      .prepare(
+        `INSERT INTO invoices (number, client_id, status, period_start, period_end, issue_date, due_date, subject, notes, issuer, bill_to, taxes, subtotal_cents, total_cents)
+         VALUES (?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        nextNumber(parseInt(issueDate.slice(0, 4), 10)),
+        clientId,
+        periodStart,
+        periodEnd,
+        issueDate,
+        dueDate(issueDate, client.terms_days),
+        inv.subject ?? '',
+        inv.notes ?? '',
+        JSON.stringify({ ...company, taxNumbers: getSetting('tax_numbers') }),
+        JSON.stringify(billTo),
+        JSON.stringify(totals.taxes),
+        totals.subtotalCents,
+        totals.totalCents,
+      );
+    const id = Number(r.lastInsertRowid);
+    const insLine = db().prepare('INSERT INTO invoice_lines (invoice_id, position, kind, description, minutes, unit_price_cents, amount_cents, taxable, project_id) VALUES (?,?,?,?,?,?,?,?,?)');
+    projects.forEach((u, i) => {
+      const l = lines[i];
+      insLine.run(id, i, l.kind, l.description, l.minutes, l.unitPriceCents, l.amountCents, l.taxable ? 1 : 0, u.project.id);
+    });
+    expenses.forEach((e, j) => {
+      const l = lines[projects.length + j];
+      insLine.run(id, projects.length + j, l.kind, l.description, 0, l.unitPriceCents, l.amountCents, l.taxable ? 1 : 0, e.project_id);
+    });
+    const linkTime = db().prepare('UPDATE time_entries SET invoice_id = ? WHERE id = ?');
+    for (const u of projects) for (const eid of u.entryIds) linkTime.run(id, eid);
+    const linkExp = db().prepare('UPDATE expenses SET invoice_id = ? WHERE id = ?');
+    for (const e of expenses) linkExp.run(id, e.id);
+    return id;
+  });
+}
+
+/** Brouillon seulement : textes, dates, descriptions et taux des lignes. Recalcule les totaux. */
+export function updateDraft(
+  id: number,
+  patch: { subject: string; notes: string; issueDate: string; dueDate: string; lines: { id: number; description: string; unitPriceCents: number }[] },
+) {
+  tx(() => {
+    const inv = getInvoice(id);
+    if (!inv || inv.status !== 'draft') throw new Error('Seul un brouillon est modifiable.');
+    const upd = db().prepare('UPDATE invoice_lines SET description = ?, unit_price_cents = ?, amount_cents = ? WHERE id = ? AND invoice_id = ?');
+    for (const p of patch.lines) {
+      const line = inv.lines.find((l) => l.id === p.id);
+      if (!line) continue;
+      const updated = line.kind === 'service' ? serviceLine(p.description, line.minutes, p.unitPriceCents) : expenseLine(p.description, p.unitPriceCents, line.taxable);
+      upd.run(updated.description, updated.unitPriceCents, updated.amountCents, p.id, id);
+    }
+    const fresh = getInvoice(id)!;
+    const totals = computeTotals(fresh.lines, taxDefsFor(inv.client_id));
+    let number = inv.number;
+    if (patch.issueDate.slice(0, 4) !== inv.issue_date.slice(0, 4)) {
+      db().prepare("UPDATE invoices SET number = number || '-tmp' WHERE id = ?").run(id);
+      number = nextNumber(parseInt(patch.issueDate.slice(0, 4), 10));
+    }
+    db()
+      .prepare('UPDATE invoices SET number=?, subject=?, notes=?, issue_date=?, due_date=?, taxes=?, subtotal_cents=?, total_cents=? WHERE id=?')
+      .run(number, patch.subject, patch.notes, patch.issueDate, patch.dueDate, JSON.stringify(totals.taxes), totals.subtotalCents, totals.totalCents, id);
+  });
+}
+
+export function setInvoiceStatus(id: number, status: InvoiceStatus, paidDate?: string) {
+  const inv = getInvoice(id);
+  if (!inv) return;
+  const allowed: Record<InvoiceStatus, InvoiceStatus[]> = { draft: ['issued'], issued: ['paid', 'void'], paid: ['issued'], void: [] };
+  if (!allowed[inv.status].includes(status)) throw new Error(`Passage ${inv.status} → ${status} impossible.`);
+  tx(() => {
+    db().prepare('UPDATE invoices SET status = ?, paid_date = ? WHERE id = ?').run(status, status === 'paid' ? (paidDate ?? null) : null, id);
+    // Une facture annulée libère son temps et ses dépenses (elles pourront être refacturées) ; son numéro reste pris.
+    if (status === 'void') {
+      db().prepare('UPDATE time_entries SET invoice_id = NULL WHERE invoice_id = ?').run(id);
+      db().prepare('UPDATE expenses SET invoice_id = NULL WHERE invoice_id = ?').run(id);
+    }
+  });
+}
+
+/** Supprime un brouillon et libère son temps et ses dépenses. */
+export function discardDraft(id: number): boolean {
+  return tx(() => {
+    const inv = getInvoice(id);
+    if (!inv || inv.status !== 'draft') return false;
+    db().prepare('UPDATE time_entries SET invoice_id = NULL WHERE invoice_id = ?').run(id);
+    db().prepare('UPDATE expenses SET invoice_id = NULL WHERE invoice_id = ?').run(id);
+    db().prepare('DELETE FROM invoices WHERE id = ?').run(id);
+    return true;
+  });
+}
+
+export function invoiceTimeDetail(id: number): { date: string; project: string; minutes: number; notes: string }[] {
+  return db()
+    .prepare('SELECT t.date, p.name AS project, t.minutes, t.notes FROM time_entries t JOIN projects p ON p.id = t.project_id WHERE t.invoice_id = ? ORDER BY t.date, p.name')
+    .all(id) as never;
+}
+
+// ---------- Rapports ----------
+
+export function taxReport(start: string, end: string) {
+  const rows = db()
+    .prepare("SELECT number, issue_date, subtotal_cents, total_cents, taxes, status FROM invoices WHERE status IN ('issued', 'paid') AND issue_date BETWEEN ? AND ? ORDER BY issue_date")
+    .all(start, end) as Row[];
+  const byCode: Record<string, number> = {};
+  let subtotal = 0, total = 0;
+  for (const r of rows) {
+    subtotal += r.subtotal_cents as number;
+    total += r.total_cents as number;
+    for (const t of JSON.parse(r.taxes as string) as TaxLine[]) byCode[t.code] = (byCode[t.code] ?? 0) + t.amountCents;
+  }
+  return { count: rows.length, subtotal, total, byCode };
+}

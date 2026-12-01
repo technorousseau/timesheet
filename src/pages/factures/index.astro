@@ -1,0 +1,82 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import { listInvoices, unbilledSummary, STATUS_LABELS, taxReport } from '../../lib/repo.ts';
+import { formatMoney, formatHours } from '../../lib/money.ts';
+import { todayLocal, isIsoDate } from '../../lib/dates.ts';
+
+const today = todayLocal();
+const invoices = listInvoices();
+const unbilled = unbilledSummary();
+const outstanding = invoices.filter((i) => i.status === 'issued');
+const owed = outstanding.reduce((s, i) => s + i.total_cents, 0);
+const q = Astro.url.searchParams;
+const year = today.slice(0, 4);
+const rStart = isIsoDate(q.get('du')) ? q.get('du')! : `${year}-01-01`;
+const rEnd = isIsoDate(q.get('au')) ? q.get('au')! : today;
+const report = taxReport(rStart, rEnd);
+---
+<Layout title="Factures">
+  <div class="spread">
+    <h1>Factures</h1>
+    <a class="button" href="/factures/nouvelle">Nouvelle facture</a>
+  </div>
+
+  {unbilled.length > 0 && (
+    <>
+      <h2>Non facturé</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Client</th><th class="num">Heures</th><th class="num">Temps</th><th class="num">Dépenses</th><th class="hide-sm">Depuis</th><th></th></tr></thead>
+          <tbody>
+            {unbilled.map((u) => (
+              <tr>
+                <td>{u.client_name}</td>
+                <td class="num">{formatHours(u.minutes)}</td>
+                <td class="num">{formatMoney(u.amount_cents)}</td>
+                <td class="num">{formatMoney(u.expenses_cents)}</td>
+                <td class="hide-sm">{u.oldest ?? ''}</td>
+                <td class="right"><a href={`/factures/nouvelle?client=${u.client_id}`}>Facturer</a></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  )}
+
+  <h2>Toutes les factures</h2>
+  {outstanding.length > 0 && <p>À recevoir : <strong>{formatMoney(owed)}</strong> sur {outstanding.length} facture(s).</p>}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>N°</th><th>Client</th><th>Émise</th><th class="hide-sm">Échéance</th><th>Statut</th><th class="num">Total</th></tr></thead>
+      <tbody>
+        {invoices.length === 0 && <tr><td colspan="6" class="muted">Aucune facture.</td></tr>}
+        {invoices.map((i) => {
+          const late = i.status === 'issued' && i.due_date < today;
+          return (
+            <tr>
+              <td><a href={`/factures/${i.id}`}>{i.number}</a></td>
+              <td>{i.client_name}</td>
+              <td>{i.issue_date}</td>
+              <td class="hide-sm">{i.due_date}</td>
+              <td><span class:list={['badge', { paid: i.status === 'paid', void: i.status === 'void', late }]}>{late ? 'En retard' : STATUS_LABELS[i.status]}</span></td>
+              <td class="num">{formatMoney(i.total_cents)}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  </div>
+
+  <h2>Taxes perçues</h2>
+  <form method="get" class="row">
+    <label>Du <input type="date" name="du" value={rStart} /></label>
+    <label>Au <input type="date" name="au" value={rEnd} /></label>
+    <button class="secondary" type="submit">Calculer</button>
+  </form>
+  <p>
+    {report.count} facture(s) émise(s) · revenus avant taxes <strong>{formatMoney(report.subtotal)}</strong>
+    {Object.entries(report.byCode).map(([code, c]) => <> · {code} <strong>{formatMoney(c)}</strong></>)}
+  </p>
+  <p class="muted">Selon la date d'émission, factures émises ou payées (pas les brouillons ni les annulées). Exports : <a href="/export/factures.csv">factures</a> · <a href="/export/temps.csv">temps</a> · <a href="/export/depenses.csv">dépenses</a> (CSV).</p>
+</Layout>

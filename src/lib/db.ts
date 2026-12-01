@@ -143,6 +143,11 @@ const MIGRATIONS: string[] = [
     ('tax_numbers', '{"TPS":"831199682 RT0001","TVQ":"1218480914 TQ0001","TVH":"831199682 RT0001"}'),
     ('invoice', '{"floor":{"2026":29},"subject":"Facture TechnoRousseau Inc.","notes":"Veuillez rédiger tous les chèques à l''ordre de TechnoRousseau Inc.\\nTotal dû dans un délai de 30 jours. Comptes en souffrance soumis à des frais de service de 3 % par mois."}');
   `,
+  // 2 : temps et dépenses déjà facturés hors de l'app (historique Harvest).
+  `
+  ALTER TABLE time_entries ADD COLUMN billed_externally INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE expenses ADD COLUMN billed_externally INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 let db: DatabaseSync | null = null;

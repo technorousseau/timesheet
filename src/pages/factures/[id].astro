@@ -109,7 +109,7 @@ const hours = inv.lines.filter((l) => l.kind === 'service').reduce((s, l) => s +
       </>
     )}
     {inv.status === 'paid' && (
-      <form method="post"><input type="hidden" name="action" value="impayee" /><p>Payée le {inv.paid_date}. <button class="secondary" type="submit">Remettre à « émise »</button></p></form>
+      <form method="post"><input type="hidden" name="action" value="impayee" /><p>{inv.paid_date ? `Payée le ${inv.paid_date}.` : 'Payée.'} <button class="secondary" type="submit">Remettre à « émise »</button></p></form>
     )}
   </div>
 

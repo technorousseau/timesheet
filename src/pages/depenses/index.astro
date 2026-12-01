@@ -51,7 +51,7 @@ const hasProjects = listProjects().length > 0;
             <td>{EXPENSE_CATEGORIES[e.category].fr}{e.receipt_file ? ' 📎' : ''}</td>
             <td class="hide-sm">{e.description}</td>
             <td class="num">{formatMoney(e.amount_cents)}</td>
-            <td>{e.invoice_number ?? (e.billable ? <span class="muted">à facturer</span> : <span class="muted">non refacturable</span>)}</td>
+            <td>{e.invoice_number ?? (e.billed_externally ? <span class="muted">facturée (Harvest)</span> : e.billable ? <span class="muted">à facturer</span> : <span class="muted">non refacturable</span>)}</td>
           </tr>
         ))}
       </tbody>

@@ -11,7 +11,7 @@ const expense = getExpense(id);
 if (!expense) return Astro.redirect(withMessage('/depenses', 'Dépense introuvable.', 'err'), 303);
 const self = `/depenses/${id}`;
 const back = `/depenses?mois=${expense.date.slice(0, 7)}`;
-const locked = expense.invoice_id !== null;
+const locked = expense.invoice_id !== null || !!expense.billed_externally;
 
 if (Astro.request.method === 'POST') {
   if (locked) return Astro.redirect(withMessage(self, 'Dépense déjà facturée : non modifiable.', 'err'), 303);

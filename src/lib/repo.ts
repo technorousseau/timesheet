@@ -144,7 +144,7 @@ export interface Cell {
 export function weekEntries(start: string, end: string): Map<number, Map<string, Cell>> {
   const rows = db()
     .prepare(
-      `SELECT project_id, date, sum(minutes) AS minutes, max(invoice_id IS NOT NULL) AS locked, group_concat(nullif(notes, ''), ' · ') AS notes
+      `SELECT project_id, date, sum(minutes) AS minutes, max(invoice_id IS NOT NULL OR billed_externally = 1) AS locked, group_concat(nullif(notes, ''), ' · ') AS notes
        FROM time_entries WHERE date BETWEEN ? AND ? GROUP BY project_id, date`,
     )
     .all(start, end) as Row[];
@@ -168,7 +168,7 @@ export function projectsWithTime(start: string, end: string): number[] {
  */
 export function setDayMinutes(projectId: number, date: string, minutes: number, notes?: string) {
   const d = db();
-  const locked = d.prepare('SELECT count(*) AS c FROM time_entries WHERE project_id = ? AND date = ? AND invoice_id IS NOT NULL').get(projectId, date) as { c: number };
+  const locked = d.prepare('SELECT count(*) AS c FROM time_entries WHERE project_id = ? AND date = ? AND (invoice_id IS NOT NULL OR billed_externally = 1)').get(projectId, date) as { c: number };
   if (locked.c > 0) return;
   const current = d.prepare('SELECT sum(minutes) AS m, group_concat(nullif(notes, \'\'), \' · \') AS n FROM time_entries WHERE project_id = ? AND date = ?').get(projectId, date) as { m: number | null; n: string | null };
   const newNotes = notes ?? current.n ?? '';
@@ -200,6 +200,7 @@ export interface Expense {
   receipt_file: string | null;
   receipt_name: string | null;
   invoice_id: number | null;
+  billed_externally?: number;
   project_name?: string;
   client_name?: string;
   invoice_number?: string | null;
@@ -223,7 +224,7 @@ export function getExpense(id: number): Expense | undefined {
 export function saveExpense(e: Omit<Expense, 'id' | 'invoice_id'> & { id?: number }): number {
   const args = [e.project_id, e.date, e.category, e.description, e.amount_cents, e.tax_paid_cents, e.billable, e.taxable, e.receipt_file, e.receipt_name];
   if (e.id) {
-    db().prepare('UPDATE expenses SET project_id=?, date=?, category=?, description=?, amount_cents=?, tax_paid_cents=?, billable=?, taxable=?, receipt_file=?, receipt_name=? WHERE id=? AND invoice_id IS NULL').run(...args, e.id);
+    db().prepare('UPDATE expenses SET project_id=?, date=?, category=?, description=?, amount_cents=?, tax_paid_cents=?, billable=?, taxable=?, receipt_file=?, receipt_name=? WHERE id=? AND invoice_id IS NULL AND billed_externally = 0').run(...args, e.id);
     return e.id;
   }
   const r = db().prepare('INSERT INTO expenses (project_id, date, category, description, amount_cents, tax_paid_cents, billable, taxable, receipt_file, receipt_name) VALUES (?,?,?,?,?,?,?,?,?,?)').run(...args);
@@ -231,7 +232,7 @@ export function saveExpense(e: Omit<Expense, 'id' | 'invoice_id'> & { id?: numbe
 }
 
 export function removeExpense(id: number): boolean {
-  return db().prepare('DELETE FROM expenses WHERE id = ? AND invoice_id IS NULL').run(id).changes > 0;
+  return db().prepare('DELETE FROM expenses WHERE id = ? AND invoice_id IS NULL AND billed_externally = 0').run(id).changes > 0;
 }
 
 // ---------- Non facturé ----------
@@ -246,7 +247,7 @@ export function unbilledFor(clientId: number, start: string, end: string): { pro
   const entries = db()
     .prepare(
       `SELECT t.id, t.project_id, t.minutes FROM time_entries t JOIN projects p ON p.id = t.project_id
-       WHERE p.client_id = ? AND t.date BETWEEN ? AND ? AND t.invoice_id IS NULL AND t.billable = 1 ORDER BY t.date`,
+       WHERE p.client_id = ? AND t.date BETWEEN ? AND ? AND t.invoice_id IS NULL AND t.billed_externally = 0 AND t.billable = 1 ORDER BY t.date`,
     )
     .all(clientId, start, end) as Row[];
   const byProject = new Map<number, UnbilledProject>();
@@ -260,7 +261,7 @@ export function unbilledFor(clientId: number, start: string, end: string): { pro
   const expenses = db()
     .prepare(
       `SELECT e.*, p.name AS project_name FROM expenses e JOIN projects p ON p.id = e.project_id
-       WHERE p.client_id = ? AND e.date BETWEEN ? AND ? AND e.invoice_id IS NULL AND e.billable = 1 ORDER BY e.date`,
+       WHERE p.client_id = ? AND e.date BETWEEN ? AND ? AND e.invoice_id IS NULL AND e.billed_externally = 0 AND e.billable = 1 ORDER BY e.date`,
     )
     .all(clientId, start, end) as unknown as Expense[];
   return { projects: [...byProject.values()], expenses };
@@ -274,10 +275,10 @@ export function unbilledSummary(): { client_id: number; client_name: string; min
               coalesce(sum(t.minutes), 0) AS minutes,
               coalesce(sum(round(t.minutes * p.hourly_rate_cents / 60.0)), 0) AS amount_cents,
               (SELECT coalesce(sum(e.amount_cents), 0) FROM expenses e JOIN projects p2 ON p2.id = e.project_id
-                 WHERE p2.client_id = c.id AND e.invoice_id IS NULL AND e.billable = 1) AS expenses_cents,
+                 WHERE p2.client_id = c.id AND e.invoice_id IS NULL AND e.billed_externally = 0 AND e.billable = 1) AS expenses_cents,
               min(t.date) AS oldest
        FROM clients c JOIN projects p ON p.client_id = c.id
-       LEFT JOIN time_entries t ON t.project_id = p.id AND t.invoice_id IS NULL AND t.billable = 1
+       LEFT JOIN time_entries t ON t.project_id = p.id AND t.invoice_id IS NULL AND t.billed_externally = 0 AND t.billable = 1
        GROUP BY c.id HAVING minutes > 0 OR expenses_cents > 0 ORDER BY c.name COLLATE NOCASE`,
     )
     .all() as never;

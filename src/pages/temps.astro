@@ -17,7 +17,7 @@ if (Astro.request.method === 'POST') {
   const fd = await Astro.request.formData();
   const rows = fd.getAll('row').map((v) => intParam(String(v))).filter(Boolean);
   const bad: string[] = [];
-  const changes: [number, string, number][] = [];
+  const changes: [number, string, number, string | undefined][] = [];
   for (const pid of rows) {
     if (!getProject(pid)) continue;
     for (const d of days) {
@@ -26,12 +26,15 @@ if (Astro.request.method === 'POST') {
       const s = String(raw).trim();
       const minutes = s === '' ? 0 : parseHours(s);
       if (minutes === null || minutes > 24 * 60) bad.push(`${s} (${shortDay(d)})`);
-      else changes.push([pid, d, minutes]);
+      else {
+        const note = fd.get(`n_${pid}_${d}`);
+        changes.push([pid, d, minutes, note === null ? undefined : String(note).replace(/\r\n/g, '\n').trim()]);
+      }
     }
   }
   if (bad.length) return Astro.redirect(withMessage(self, `Heures illisibles : ${bad.join(', ')}. Exemples valides : 7,5 · 7:30 · 7h30.`, 'err'), 303);
   tx(() => {
-    for (const [pid, d, m] of changes) setDayMinutes(pid, d, m);
+    for (const [pid, d, m, n] of changes) setDayMinutes(pid, d, m, n);
   });
   return Astro.redirect(withMessage(self, 'Semaine enregistrée.'), 303);
 }
@@ -53,6 +56,10 @@ const dayTotal = (d: string) => rows.reduce((s, p) => s + (entries.get(p.id)?.ge
 const rowTotal = (pid: number) => days.reduce((s, d) => s + (entries.get(pid)?.get(d)?.minutes ?? 0), 0);
 const weekTotal = days.reduce((s, d) => s + dayTotal(d), 0);
 const cellValue = (m: number | undefined) => (m ? formatHours(m) : '');
+// Détail par jour : ce qui a été fait, projet par projet (notes modifiables tant que ce n'est pas facturé).
+const dailyDetail = days
+  .map((d) => ({ day: d, items: rows.map((p) => ({ p, c: entries.get(p.id)?.get(d) })).filter((x) => x.c && x.c.minutes > 0) }))
+  .filter((x) => x.items.length > 0);
 const keepAdds = [...rowIds].filter((id) => !entries.has(id)).map((id) => `&ajout=${id}`).join('');
 ---
 <Layout title="Temps">
@@ -112,6 +119,26 @@ const keepAdds = [...rowIds].filter((id) => !entries.has(id)).map((id) => `&ajou
             </tfoot>
           </table>
         </div>
+        {dailyDetail.length > 0 && (
+          <>
+            <h2>Détail de la semaine</h2>
+            {dailyDetail.map(({ day, items }) => (
+              <section class="card day-detail">
+                <h3>{formatLong(day)} · {formatHours(items.reduce((s, x) => s + x.c!.minutes, 0))} h</h3>
+                {items.map(({ p, c }) => (
+                  <div class="day-item">
+                    <p><strong>{p.client_name}</strong> · {p.name} · {formatHours(c!.minutes)} h{c!.locked ? ' 🔒' : ''}</p>
+                    {c!.locked ? (
+                      c!.notes ? <p class="notes">{c!.notes}</p> : <p class="muted">Aucune note.</p>
+                    ) : (
+                      <textarea name={`n_${p.id}_${day}`} aria-label={`Notes ${p.client_name} ${shortDay(day)}`} placeholder="Ce qui a été fait…">{c!.notes}</textarea>
+                    )}
+                  </div>
+                ))}
+              </section>
+            ))}
+          </>
+        )}
         {rows.length > 0 && <button type="submit">Enregistrer la semaine</button>}
       </form>
 
@@ -131,7 +158,7 @@ const keepAdds = [...rowIds].filter((id) => !entries.has(id)).map((id) => `&ajou
         )}
         <a class="button secondary" href={`/temps?semaine=${monday}&copier=1${keepAdds}`}>Copier les lignes de la semaine passée</a>
       </div>
-      <p class="muted">Saisie : 7,5 ou 7:30 ou 7h30. Une case vide efface le temps du jour. Les cases 🔒 sont déjà facturées.</p>
+      <p class="muted">Saisie : 7,5 ou 7:30 ou 7h30. Une case vide efface le temps du jour. Les cases 🔒 sont déjà facturées. Pour noter ce que tu as fait un nouveau jour, entre les heures, enregistre, puis écris la note dans le détail de la semaine.</p>
     </>
   )}
 </Layout>

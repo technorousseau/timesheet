@@ -491,9 +491,22 @@ export function discardDraft(id: number): boolean {
   });
 }
 
+/**
+ * Temps d'une facture. Les forfaits importés de Harvest ne sont pas liés à leurs entrées :
+ * on montre alors le temps du client pendant la période de la facture.
+ */
 export function invoiceTimeDetail(id: number): { date: string; project: string; minutes: number; notes: string }[] {
-  return db()
+  const linked = db()
     .prepare('SELECT t.date, p.name AS project, t.minutes, t.notes FROM time_entries t JOIN projects p ON p.id = t.project_id WHERE t.invoice_id = ? ORDER BY t.date, p.name')
+    .all(id) as never as { date: string; project: string; minutes: number; notes: string }[];
+  if (linked.length) return linked;
+  return db()
+    .prepare(
+      `SELECT t.date, p.name AS project, t.minutes, t.notes FROM invoices i
+       JOIN projects p ON p.client_id = i.client_id JOIN time_entries t ON t.project_id = p.id
+       WHERE i.id = ? AND i.harvest_id IS NOT NULL AND t.invoice_id IS NULL AND t.billed_externally = 1 AND t.date BETWEEN i.period_start AND i.period_end
+       ORDER BY t.date, p.name`,
+    )
     .all(id) as never;
 }
 

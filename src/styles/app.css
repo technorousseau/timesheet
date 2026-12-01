@@ -73,3 +73,9 @@ tfoot td { font-weight: 700; border-bottom: none; }
 @media (max-width: 640px) {
   .hide-sm { display: none; }
 }
+
+.notes { white-space: pre-wrap; }
+.day-detail h3 { margin: 0 0 8px; font-size: 1rem; }
+.day-item + .day-item { margin-top: 12px; }
+.day-item p { margin: 0 0 4px; }
+.day-item textarea { width: 100%; }

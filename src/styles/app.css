@@ -79,3 +79,14 @@ tfoot td { font-weight: 700; border-bottom: none; }
 .day-item + .day-item { margin-top: 12px; }
 .day-item p { margin: 0 0 4px; }
 .day-item textarea { width: 100%; }
+.stats { gap: 12px; flex-wrap: wrap; }
+.stats .card { flex: 1 1 150px; margin-bottom: 0; }
+.stats strong { font-size: 1.3rem; }
+tr.subtotal td { font-weight: 600; background: color-mix(in srgb, var(--line) 35%, transparent); }
+.nowrap { white-space: nowrap; }
+.print-only { display: none; }
+@media print {
+  header.top, .no-print, .flash { display: none !important; }
+  .print-only { display: block; }
+  body, .card { background: #fff; color: #000; }
+}

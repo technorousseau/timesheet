@@ -512,6 +512,48 @@ export function invoiceTimeDetail(id: number): { date: string; project: string; 
 
 // ---------- Rapports ----------
 
+export interface ProjectHours {
+  client_id: number;
+  client_name: string;
+  project_id: number;
+  project_name: string;
+  role_title: string;
+  rate_cents: number;
+  minutes: number;
+  billable_minutes: number;
+  days: number;
+  value_cents: number; // heures facturables × taux actuel du projet
+}
+
+/** Heures par projet sur une période (rapport mensuel des activités). */
+export function hoursByProject(start: string, end: string): ProjectHours[] {
+  return db()
+    .prepare(
+      `SELECT c.id AS client_id, c.name AS client_name, p.id AS project_id, p.name AS project_name, p.role_title,
+              p.hourly_rate_cents AS rate_cents, sum(t.minutes) AS minutes,
+              sum(CASE WHEN t.billable = 1 THEN t.minutes ELSE 0 END) AS billable_minutes,
+              count(DISTINCT t.date) AS days,
+              cast(round(sum(CASE WHEN t.billable = 1 THEN t.minutes ELSE 0 END) * p.hourly_rate_cents / 60.0) AS INTEGER) AS value_cents
+       FROM time_entries t JOIN projects p ON p.id = t.project_id JOIN clients c ON c.id = p.client_id
+       WHERE t.date BETWEEN ? AND ?
+       GROUP BY p.id ORDER BY c.name COLLATE NOCASE, p.name COLLATE NOCASE`,
+    )
+    .all(start, end) as never;
+}
+
+/** Détail jour par jour d'une période : date, client, projet, heures, notes. */
+export function dailyActivity(start: string, end: string): { date: string; client_name: string; project_name: string; minutes: number; notes: string }[] {
+  return db()
+    .prepare(
+      `SELECT t.date, c.name AS client_name, p.name AS project_name, sum(t.minutes) AS minutes,
+              coalesce(group_concat(nullif(t.notes, ''), char(10)), '') AS notes
+       FROM time_entries t JOIN projects p ON p.id = t.project_id JOIN clients c ON c.id = p.client_id
+       WHERE t.date BETWEEN ? AND ?
+       GROUP BY t.date, p.id ORDER BY t.date, c.name COLLATE NOCASE, p.name COLLATE NOCASE`,
+    )
+    .all(start, end) as never;
+}
+
 export function taxReport(start: string, end: string) {
   const rows = db()
     .prepare("SELECT number, issue_date, subtotal_cents, total_cents, taxes, status FROM invoices WHERE status IN ('issued', 'paid') AND issue_date BETWEEN ? AND ? ORDER BY issue_date")

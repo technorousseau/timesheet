@@ -1,0 +1,85 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import { hoursByProject, dailyActivity } from '../../lib/repo.ts';
+import { reportPeriod } from '../../lib/reportPeriod.ts';
+import { formatHours, formatMoney } from '../../lib/money.ts';
+import { formatLong } from '../../lib/dates.ts';
+
+const period = reportPeriod(Astro.url.searchParams);
+const rows = hoursByProject(period.start, period.end);
+const total = rows.reduce((s, r) => s + r.minutes, 0);
+const totalBillable = rows.reduce((s, r) => s + r.billable_minutes, 0);
+const totalValue = rows.reduce((s, r) => s + r.value_cents, 0);
+const clients = [...new Map(rows.map((r) => [r.client_id, r.client_name])).entries()].map(([id, name]) => {
+  const projects = rows.filter((r) => r.client_id === id);
+  return { id, name, projects, minutes: projects.reduce((s, r) => s + r.minutes, 0), value: projects.reduce((s, r) => s + r.value_cents, 0) };
+});
+const pct = (m: number) => (total ? `${Math.round((m / total) * 100)} %` : '');
+const days = period.kind === 'mois' ? dailyActivity(period.start, period.end) : [];
+const csv = `/rapports/heures.csv?${period.kind}=${period.key}`;
+---
+<Layout title="Rapports">
+  <div class="spread no-print">
+    <h1>Activités · {period.label}</h1>
+    <div class="row">
+      <a class="button secondary" href={`/rapports?${period.prev}`}>←</a>
+      <a class="button secondary" href="/rapports">Ce mois</a>
+      <a class="button secondary" href={`/rapports?${period.next}`}>→</a>
+      <a class="button secondary" href={`/rapports?${period.other}`}>{period.kind === 'mois' ? 'Voir l’année' : 'Voir un mois'}</a>
+    </div>
+  </div>
+  <h1 class="print-only">Rapport d'activités · {period.label}</h1>
+
+  <div class="row stats">
+    <div class="card"><span class="muted">Heures</span><br /><strong>{formatHours(total)} h</strong></div>
+    <div class="card"><span class="muted">Facturables</span><br /><strong>{formatHours(totalBillable)} h</strong></div>
+    <div class="card"><span class="muted">Valeur (taux actuels)</span><br /><strong>{formatMoney(totalValue)}</strong></div>
+    <div class="card"><span class="muted">Projets</span><br /><strong>{rows.length}</strong></div>
+  </div>
+
+  <h2>Heures par projet</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Client · projet</th><th class="hide-sm">Poste</th><th class="num">Jours</th><th class="num">Heures</th><th class="num">%</th><th class="num">Taux</th><th class="num">Valeur</th></tr></thead>
+      <tbody>
+        {rows.length === 0 && <tr><td colspan="7" class="muted">Aucun temps sur cette période.</td></tr>}
+        {clients.map((c) => (
+          <>
+            {c.projects.map((r) => (
+              <tr>
+                <td><strong>{r.client_name}</strong> · {r.project_name}</td>
+                <td class="hide-sm">{r.role_title}</td>
+                <td class="num">{r.days}</td>
+                <td class="num">{formatHours(r.minutes)}{r.billable_minutes !== r.minutes && <span class="muted" title="dont facturables"> ({formatHours(r.billable_minutes)})</span>}</td>
+                <td class="num">{pct(r.minutes)}</td>
+                <td class="num">{formatMoney(r.rate_cents)}</td>
+                <td class="num">{formatMoney(r.value_cents)}</td>
+              </tr>
+            ))}
+            {c.projects.length > 1 && (
+              <tr class="subtotal"><td colspan="3">Total {c.name}</td><td class="num">{formatHours(c.minutes)}</td><td class="num">{pct(c.minutes)}</td><td></td><td class="num">{formatMoney(c.value)}</td></tr>
+            )}
+          </>
+        ))}
+      </tbody>
+      {rows.length > 0 && <tfoot><tr><td colspan="3">Total</td><td class="num">{formatHours(total)}</td><td class="num">100 %</td><td></td><td class="num">{formatMoney(totalValue)}</td></tr></tfoot>}
+    </table>
+  </div>
+  <p class="muted no-print">La valeur utilise le taux actuel de chaque projet ; les montants réellement facturés sont sur les factures. <a href={csv}>Télécharger en CSV</a> · <button class="link" type="button" onclick="window.print()">Imprimer / PDF</button></p>
+
+  {days.length > 0 && (
+    <>
+      <h2>Détail par jour</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Date</th><th>Client · projet</th><th class="num">Heures</th><th>Notes</th></tr></thead>
+          <tbody>
+            {days.map((d) => (
+              <tr><td class="nowrap">{formatLong(d.date)}</td><td>{d.client_name} · {d.project_name}</td><td class="num">{formatHours(d.minutes)}</td><td class="muted notes">{d.notes}</td></tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  )}
+</Layout>

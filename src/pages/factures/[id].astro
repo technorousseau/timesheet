@@ -22,7 +22,7 @@ if (Astro.request.method === 'POST') {
         if (price === null) throw new Error(`Prix illisible pour « ${l.description} ».`);
         return { id: l.id, description: str(fd, `desc_${l.id}`) || l.description, unitPriceCents: price };
       });
-      updateDraft(id, { subject: str(fd, 'subject'), notes: str(fd, 'notes').replace(/\r\n/g, '\n'), issueDate, dueDate: due, lines });
+      updateDraft(id, { subject: str(fd, 'subject'), extraInfo: str(fd, 'extra_info').replace(/\r\n/g, '\n'), notes: str(fd, 'notes').replace(/\r\n/g, '\n'), issueDate, dueDate: due, lines });
       return Astro.redirect(withMessage(self, 'Brouillon enregistré.'), 303);
     }
     if (action === 'emettre') {
@@ -70,6 +70,11 @@ const hours = inv.lines.filter((l) => l.kind === 'service').reduce((s, l) => s +
       <label>Échéance <input type="date" name="due_date" value={inv.due_date} disabled={!draft} /></label>
       <label>Sujet <input name="subject" value={inv.subject} disabled={!draft} /></label>
     </div>
+    {(draft || inv.extra_info) && (
+      <label>Infos complémentaires (facultatif, affichées sous le sujet)
+        <textarea name="extra_info" disabled={!draft} placeholder="ex. Bon de commande : PO0032792 · Contrat CNTR0029011">{inv.extra_info}</textarea>
+      </label>
+    )}
     <div class="table-wrap" style="margin-top:16px">
       <table>
         <thead><tr><th>Type</th><th>Description</th><th class="num">Qté</th><th class="num">Prix unitaire</th><th class="num">Montant</th></tr></thead>

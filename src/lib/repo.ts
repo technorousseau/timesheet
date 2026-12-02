@@ -98,6 +98,8 @@ export interface Project {
   role_title: string;
   hourly_rate_cents: number;
   invoice_label: string;
+  notes?: string; // infos internes (bon de commande, contacts, contrat…)
+  invoice_info?: string; // infos complémentaires reprises sous le sujet des nouvelles factures
   archived: number;
   client_name?: string;
 }
@@ -123,12 +125,12 @@ export function getProject(id: number): Project | undefined {
 }
 
 export function saveProject(p: Omit<Project, 'id' | 'client_name'> & { id?: number }): number {
-  const args = [p.client_id, p.name, p.role_title, p.hourly_rate_cents, p.invoice_label, p.archived];
+  const args = [p.client_id, p.name, p.role_title, p.hourly_rate_cents, p.invoice_label, p.notes ?? '', p.invoice_info ?? '', p.archived];
   if (p.id) {
-    db().prepare('UPDATE projects SET client_id=?, name=?, role_title=?, hourly_rate_cents=?, invoice_label=?, archived=? WHERE id=?').run(...args, p.id);
+    db().prepare('UPDATE projects SET client_id=?, name=?, role_title=?, hourly_rate_cents=?, invoice_label=?, notes=?, invoice_info=?, archived=? WHERE id=?').run(...args, p.id);
     return p.id;
   }
-  const r = db().prepare('INSERT INTO projects (client_id, name, role_title, hourly_rate_cents, invoice_label, archived) VALUES (?,?,?,?,?,?)').run(...args);
+  const r = db().prepare('INSERT INTO projects (client_id, name, role_title, hourly_rate_cents, invoice_label, notes, invoice_info, archived) VALUES (?,?,?,?,?,?,?,?)').run(...args);
   return Number(r.lastInsertRowid);
 }
 
@@ -306,6 +308,7 @@ export interface Invoice {
   issue_date: string;
   due_date: string;
   subject: string;
+  extra_info: string;
   notes: string;
   issuer: Company & { taxNumbers: Record<string, string> };
   bill_to: BillTo;
@@ -400,8 +403,8 @@ export function createDraftInvoice(clientId: number, periodStart: string, period
     const billTo: BillTo = { name: client.name, address: client.address, phone: client.phone, attention: client.attention };
     const r = db()
       .prepare(
-        `INSERT INTO invoices (number, client_id, status, period_start, period_end, issue_date, due_date, subject, notes, issuer, bill_to, taxes, subtotal_cents, total_cents)
-         VALUES (?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO invoices (number, client_id, status, period_start, period_end, issue_date, due_date, subject, extra_info, notes, issuer, bill_to, taxes, subtotal_cents, total_cents)
+         VALUES (?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         nextNumber(parseInt(issueDate.slice(0, 4), 10)),
@@ -411,6 +414,7 @@ export function createDraftInvoice(clientId: number, periodStart: string, period
         issueDate,
         dueDate(issueDate, client.terms_days),
         inv.subject ?? '',
+        [...new Set(projects.map((u) => (u.project.invoice_info ?? '').trim()).filter(Boolean))].join('\n'),
         inv.notes ?? '',
         JSON.stringify({ ...company, taxNumbers: getSetting('tax_numbers') }),
         JSON.stringify(billTo),
@@ -439,7 +443,7 @@ export function createDraftInvoice(clientId: number, periodStart: string, period
 /** Brouillon seulement : textes, dates, descriptions et taux des lignes. Recalcule les totaux. */
 export function updateDraft(
   id: number,
-  patch: { subject: string; notes: string; issueDate: string; dueDate: string; lines: { id: number; description: string; unitPriceCents: number }[] },
+  patch: { subject: string; extraInfo?: string; notes: string; issueDate: string; dueDate: string; lines: { id: number; description: string; unitPriceCents: number }[] },
 ) {
   tx(() => {
     const inv = getInvoice(id);
@@ -459,8 +463,8 @@ export function updateDraft(
       number = nextNumber(parseInt(patch.issueDate.slice(0, 4), 10));
     }
     db()
-      .prepare('UPDATE invoices SET number=?, subject=?, notes=?, issue_date=?, due_date=?, taxes=?, subtotal_cents=?, total_cents=? WHERE id=?')
-      .run(number, patch.subject, patch.notes, patch.issueDate, patch.dueDate, JSON.stringify(totals.taxes), totals.subtotalCents, totals.totalCents, id);
+      .prepare('UPDATE invoices SET number=?, subject=?, extra_info=?, notes=?, issue_date=?, due_date=?, taxes=?, subtotal_cents=?, total_cents=? WHERE id=?')
+      .run(number, patch.subject, patch.extraInfo ?? inv.extra_info ?? '', patch.notes, patch.issueDate, patch.dueDate, JSON.stringify(totals.taxes), totals.subtotalCents, totals.totalCents, id);
   });
 }
 

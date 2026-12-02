@@ -2,7 +2,7 @@
 import Layout from '../../layouts/Layout.astro';
 import ClientFields from '../../components/ClientFields.astro';
 import ProjectFields from '../../components/ProjectFields.astro';
-import { getClient, listProjects, saveClient, saveProject } from '../../lib/repo.ts';
+import { getClient, getProject, listProjects, saveClient, saveProject } from '../../lib/repo.ts';
 import { clientFromForm, projectFromForm } from '../../lib/validate.ts';
 import { intParam, str, withMessage } from '../../lib/form.ts';
 import { formatMoney } from '../../lib/money.ts';
@@ -14,6 +14,15 @@ const self = `/clients/${id}`;
 
 if (Astro.request.method === 'POST') {
   const fd = await Astro.request.formData();
+  if (str(fd, 'action') === 'projet_maj') {
+    const pid = intParam(str(fd, 'project_id'));
+    const existing = getProject(pid);
+    if (!existing || existing.client_id !== id) return Astro.redirect(withMessage(self, 'Projet introuvable.', 'err'), 303);
+    const p = projectFromForm(fd, id);
+    if (typeof p === 'string') return Astro.redirect(withMessage(`${self}?projet=${pid}`, p, 'err') + `#p${pid}`, 303);
+    saveProject({ ...p, id: pid });
+    return Astro.redirect(withMessage(self, `Projet « ${p.name} » enregistré.`) + `#p${pid}`, 303);
+  }
   if (str(fd, 'action') === 'projet') {
     const p = projectFromForm(fd, id);
     if (typeof p === 'string') return Astro.redirect(withMessage(self, p, 'err'), 303);
@@ -26,28 +35,31 @@ if (Astro.request.method === 'POST') {
   return Astro.redirect(withMessage(self, 'Client enregistré.'), 303);
 }
 const projects = listProjects({ clientId: id, includeArchived: true });
+const openId = intParam(Astro.url.searchParams.get('projet') ?? '');
 ---
 <Layout title={client.name}>
   <p><a href="/clients">← Clients</a></p>
   <h1>{client.name}</h1>
 
   <h2>Projets</h2>
-  <div class="table-wrap">
-    <table>
-      <thead><tr><th>Projet</th><th>Titre du poste</th><th class="num">Taux</th><th class="hide-sm">Libellé de facture</th></tr></thead>
-      <tbody>
-        {projects.length === 0 && <tr><td colspan="4" class="muted">Aucun projet. Ajoute-en un ci-dessous pour saisir du temps.</td></tr>}
-        {projects.map((p) => (
-          <tr>
-            <td><a href={`/projets/${p.id}`}>{p.name}</a>{p.archived ? <span class="badge void"> archivé</span> : null}</td>
-            <td>{p.role_title}</td>
-            <td class="num">{formatMoney(p.hourly_rate_cents)}/h</td>
-            <td class="hide-sm muted">{p.invoice_label}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  </div>
+  {projects.length === 0 && <p class="card muted">Aucun projet. Ajoute-en un ci-dessous pour saisir du temps.</p>}
+  {projects.map((p) => (
+    <details class="card project" id={`p${p.id}`} open={openId === p.id}>
+      <summary>
+        <strong>{p.name}</strong>{p.archived ? <span class="badge void"> archivé</span> : null}
+        <span class="muted"> · {p.role_title || 'sans titre'} · {formatMoney(p.hourly_rate_cents)}/h</span>
+        <span class="edit-hint">Modifier</span>
+      </summary>
+      <form method="post">
+        <input type="hidden" name="action" value="projet_maj" />
+        <input type="hidden" name="project_id" value={p.id} />
+        <ProjectFields project={p} />
+        <label class="check"><input type="checkbox" name="archived" checked={!!p.archived} /> Archivé (n'apparaît plus dans la feuille de temps)</label>
+        <p class="muted">Changer le taux ne modifie pas les factures déjà créées : chaque facture garde ses taux.</p>
+        <p><button type="submit">Enregistrer le projet</button></p>
+      </form>
+    </details>
+  ))}
 
   <form method="post" class="card">
     <input type="hidden" name="action" value="projet" />

@@ -32,6 +32,8 @@ export function projectFromForm(fd: FormData, clientId: number): Omit<Project, '
     role_title: str(fd, 'role_title'),
     hourly_rate_cents: rate,
     invoice_label: str(fd, 'invoice_label'),
+    notes: str(fd, 'notes').replace(/\r\n/g, '\n'),
+    invoice_info: str(fd, 'invoice_info').replace(/\r\n/g, '\n'),
     archived: bool(fd, 'archived'),
   };
 }

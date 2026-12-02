@@ -148,6 +148,12 @@ const MIGRATIONS: string[] = [
   ALTER TABLE time_entries ADD COLUMN billed_externally INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE expenses ADD COLUMN billed_externally INTEGER NOT NULL DEFAULT 0;
   `,
+  // 3 : notes de projet, infos complémentaires de facture (par défaut sur le projet, figées sur la facture).
+  `
+  ALTER TABLE projects ADD COLUMN notes TEXT NOT NULL DEFAULT '';
+  ALTER TABLE projects ADD COLUMN invoice_info TEXT NOT NULL DEFAULT '';
+  ALTER TABLE invoices ADD COLUMN extra_info TEXT NOT NULL DEFAULT '';
+  `,
 ];
 
 let db: DatabaseSync | null = null;

@@ -90,3 +90,8 @@ tr.subtotal td { font-weight: 600; background: color-mix(in srgb, var(--line) 35
   .print-only { display: block; }
   body, .card { background: #fff; color: #000; }
 }
+details.project summary { cursor: pointer; list-style: none; display: flex; gap: 6px; flex-wrap: wrap; align-items: baseline; }
+details.project summary::-webkit-details-marker { display: none; }
+details.project .edit-hint { margin-left: auto; color: var(--accent); font-size: .9em; }
+details.project[open] .edit-hint { visibility: hidden; }
+details.project form { margin-top: 12px; }

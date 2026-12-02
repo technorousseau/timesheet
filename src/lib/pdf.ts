@@ -40,8 +40,15 @@ export function invoicePdf(inv: Invoice): Promise<Buffer> {
     rowL('Facture / Invoice #', inv.number, y);
     rowL("Date d'émission / Issue Date", formatDotted(inv.issue_date), y + 18);
     rowL("Date d'échéance / Due Date", `${formatDotted(inv.due_date)} (Net ${inv.terms_days})`, y + 36);
-    if (inv.subject) rowL('Sujet / Subject', inv.subject, y + 54);
-    const leftBottom = y + (inv.subject ? 72 : 54);
+    let leftBottom = y + 54;
+    if (inv.subject) {
+      rowL('Sujet / Subject', inv.subject, leftBottom);
+      leftBottom = doc.y + 6;
+    }
+    if (inv.extra_info) {
+      rowL('Infos / Details', inv.extra_info, leftBottom);
+      leftBottom = doc.y + 6;
+    }
 
     doc.font('Helvetica').fontSize(9).fillColor(gray).text('Facture pour /\nInvoice For', rightLabel, y, { width: 75 });
     doc.fillColor('black').font('Helvetica-Bold').fontSize(10).text(inv.bill_to.name, rightValue, y, { width: R - rightValue });

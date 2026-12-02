@@ -14,6 +14,13 @@ const rate = project ? (project.hourly_rate_cents / 100).toFixed(2).replace('.',
     <input name="invoice_label" value={project?.invoice_label} placeholder="ex. Retainer Plan - {month} {year}" />
   </label>
 </div>
+<label>Notes du projet (internes, jamais sur la facture)
+  <textarea name="notes" placeholder="ex. contrat, contacts, consignes de facturation du client…">{project?.notes}</textarea>
+</label>
+<label>Infos complémentaires sur la facture (facultatif)
+  <textarea name="invoice_info" placeholder="ex. Bon de commande : PO0032792">{project?.invoice_info}</textarea>
+</label>
+<p class="muted">Les infos complémentaires sont copiées sous le sujet de chaque nouvelle facture de ce projet ; tu peux les modifier sur le brouillon.</p>
 <p class="muted">Sans libellé, la ligne de facture affiche « Titre du poste – Nom du projet ». Jetons possibles : {'{mois}'}, {'{month}'}, {'{annee}'}, {'{year}'}, {'{projet}'}, {'{poste}'} (mois et année du début de la période).</p>
 <datalist id="roles">
   <option value="Architecte de solution" />

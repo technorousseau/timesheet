@@ -4,6 +4,8 @@ import { getInvoice, updateDraft, setInvoiceStatus, discardDraft, invoiceTimeDet
 import { formatMoney, formatHours, parseMoney, formatRatePercent } from '../../lib/money.ts';
 import { isIsoDate, todayLocal } from '../../lib/dates.ts';
 import { intParam, str, withMessage } from '../../lib/form.ts';
+import { freeLinesFromRows, freeRowsFromForm } from '../../lib/validate.ts';
+import FreeLines from '../../components/FreeLines.astro';
 
 const id = intParam(Astro.params.id);
 const inv = getInvoice(id);
@@ -17,12 +19,13 @@ if (Astro.request.method === 'POST') {
     if (action === 'enregistrer') {
       const issueDate = str(fd, 'issue_date'), due = str(fd, 'due_date');
       if (!isIsoDate(issueDate) || !isIsoDate(due)) throw new Error('Dates invalides.');
-      const lines = inv.lines.map((l) => {
+      const freeLines = inv.free ? freeLinesFromRows(freeRowsFromForm(fd)) : undefined;
+      const lines = inv.free ? [] : inv.lines.map((l) => {
         const price = parseMoney(str(fd, `price_${l.id}`));
         if (price === null) throw new Error(`Prix illisible pour « ${l.description} ».`);
         return { id: l.id, description: str(fd, `desc_${l.id}`) || l.description, unitPriceCents: price };
       });
-      updateDraft(id, { subject: str(fd, 'subject'), extraInfo: str(fd, 'extra_info').replace(/\r\n/g, '\n'), notes: str(fd, 'notes').replace(/\r\n/g, '\n'), issueDate, dueDate: due, lines });
+      updateDraft(id, { subject: str(fd, 'subject'), extraInfo: str(fd, 'extra_info').replace(/\r\n/g, '\n'), notes: str(fd, 'notes').replace(/\r\n/g, '\n'), issueDate, dueDate: due, lines, freeLines });
       return Astro.redirect(withMessage(self, 'Brouillon enregistré.'), 303);
     }
     if (action === 'emettre') {
@@ -61,7 +64,7 @@ const hours = inv.lines.filter((l) => l.kind === 'service').reduce((s, l) => s +
     <h1>Facture {inv.number} · {inv.bill_to.name} <span class:list={['badge', { paid: inv.status === 'paid', void: inv.status === 'void' }]}>{STATUS_LABELS[inv.status]}</span></h1>
     <a class="button secondary" href={`/factures/${id}/pdf`} target="_blank" rel="noopener">PDF</a>
   </div>
-  <p class="muted">Période du {inv.period_start} au {inv.period_end} · {formatHours(hours)} h</p>
+  <p class="muted">Période du {inv.period_start} au {inv.period_end} {hours > 0 && <>· {formatHours(hours)} h</>} {!!inv.free && '· facture libre'}</p>
 
   <form method="post" class="card">
     <input type="hidden" name="action" value="enregistrer" />
@@ -75,6 +78,9 @@ const hours = inv.lines.filter((l) => l.kind === 'service').reduce((s, l) => s +
         <textarea name="extra_info" disabled={!draft} placeholder="ex. Bon de commande : PO0032792 · Contrat CNTR0029011">{inv.extra_info}</textarea>
       </label>
     )}
+    {draft && !!inv.free && (
+      <FreeLines rows={inv.lines.map((l) => ({ description: l.description, hours: l.flat ? '' : formatHours(l.minutes), price: money(l.unitPriceCents) }))} />
+    )}
     <div class="table-wrap" style="margin-top:16px">
       <table>
         <thead><tr><th>Type</th><th>Description</th><th class="num">Qté</th><th class="num">Prix unitaire</th><th class="num">Montant</th></tr></thead>
@@ -82,9 +88,9 @@ const hours = inv.lines.filter((l) => l.kind === 'service').reduce((s, l) => s +
           {inv.lines.map((l) => (
             <tr>
               <td>{l.kind === 'service' ? 'Service' : 'Dépense'}{!l.taxable && <span class="muted"> (non taxable)</span>}</td>
-              <td>{draft ? <input name={`desc_${l.id}`} value={l.description} style="width:100%" /> : l.description}</td>
-              <td class="num">{l.kind === 'service' ? formatHours(l.minutes) : '1'}</td>
-              <td class="num">{draft ? <input name={`price_${l.id}`} value={money(l.unitPriceCents)} inputmode="decimal" style="width:7em;text-align:right" /> : formatMoney(l.unitPriceCents)}</td>
+              <td>{draft && !inv.free ? <input name={`desc_${l.id}`} value={l.description} style="width:100%" /> : l.description}</td>
+              <td class="num">{l.kind === 'service' && !l.flat ? formatHours(l.minutes) : '1'}</td>
+              <td class="num">{draft && !inv.free ? <input name={`price_${l.id}`} value={money(l.unitPriceCents)} inputmode="decimal" style="width:7em;text-align:right" /> : formatMoney(l.unitPriceCents)}</td>
               <td class="num">{formatMoney(l.amountCents)}</td>
             </tr>
           ))}
@@ -121,6 +127,7 @@ const hours = inv.lines.filter((l) => l.kind === 'service').reduce((s, l) => s +
   {detail.length > 0 && (
     <>
       <h2>Détail du temps</h2>
+      {!!inv.free && <p class="muted">Temps couvert par cette facture ; il n'influence pas le montant et n'apparaît pas sur le PDF.</p>}
       <div class="table-wrap">
         <table>
           <thead><tr><th>Date</th><th>Projet</th><th class="num">Heures</th><th>Notes</th></tr></thead>

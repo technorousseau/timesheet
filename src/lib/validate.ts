@@ -1,7 +1,8 @@
 import type { Client, Project } from './repo.ts';
 import { getTaxProfile } from './repo.ts';
 import { str, int, bool } from './form.ts';
-import { parseMoney } from './money.ts';
+import { parseInvoiceHours, parseMoney } from './money.ts';
+import { flatLine, serviceLine, type InvoiceLine } from './invoice.ts';
 
 export function clientFromForm(fd: FormData): Omit<Client, 'id'> | string {
   const name = str(fd, 'name');
@@ -36,4 +37,32 @@ export function projectFromForm(fd: FormData, clientId: number): Omit<Project, '
     invoice_info: str(fd, 'invoice_info').replace(/\r\n/g, '\n'),
     archived: bool(fd, 'archived'),
   };
+}
+
+export interface FreeRow {
+  description: string;
+  hours: string;
+  price: string;
+}
+
+/** Lignes d'une facture libre telles que saisies (rangées vides retirées). */
+export function freeRowsFromForm(fd: FormData): FreeRow[] {
+  const all = (k: string) => fd.getAll(k).map((v) => String(v).trim());
+  const hours = all('l_hours'), prices = all('l_price');
+  return all('l_desc')
+    .map((description, i) => ({ description, hours: hours[i] ?? '', price: prices[i] ?? '' }))
+    .filter((r) => r.description || r.hours || r.price);
+}
+
+/** Heures remplies : heures × taux. Heures vides : montant forfaitaire. */
+export function freeLinesFromRows(rows: FreeRow[]): InvoiceLine[] {
+  return rows.map((r) => {
+    if (!r.description) throw new Error('Chaque ligne a besoin d\'une description.');
+    const price = parseMoney(r.price);
+    if (price === null) throw new Error(`Prix illisible pour « ${r.description} ».`);
+    if (!r.hours) return flatLine(r.description, price);
+    const minutes = parseInvoiceHours(r.hours);
+    if (!minutes) throw new Error(`Heures illisibles pour « ${r.description} » (laisse vide pour un forfait).`);
+    return serviceLine(r.description, minutes, price);
+  });
 }

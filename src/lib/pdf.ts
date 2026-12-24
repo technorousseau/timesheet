@@ -78,7 +78,7 @@ export function invoicePdf(inv: Invoice): Promise<Buffer> {
       }
       doc.text(l.kind === 'service' ? 'Service' : 'Expense', cols.type, y);
       doc.text(l.description, cols.desc, y, { width: cols.qty - cols.desc - 10 });
-      doc.text(l.kind === 'service' ? qty(l.minutes) : '1.00', cols.qty, y, { width: 50, align: 'right' });
+      doc.text(l.kind === 'service' && !l.flat ? qty(l.minutes) : '1.00', cols.qty, y, { width: 50, align: 'right' });
       doc.text(usd(l.unitPriceCents), cols.unit, y, { width: 62, align: 'right' });
       doc.text(usd(l.amountCents), cols.amount, y, { width: R - cols.amount, align: 'right' });
       y += Math.max(descH, 12) + 10;

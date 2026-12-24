@@ -1,7 +1,7 @@
 # Feuilles de temps · timesheet.technorousseau.com
 
 Remplace Harvest pour TechnoRousseau Inc. : feuille de temps hebdomadaire, clients et projets (taux et titre de poste
-par projet), dépenses avec reçus, factures mensuelles ou par période avec TPS/TVQ, PDF bilingue, exports CSV.
+par projet), dépenses avec reçus, factures mensuelles ou par période avec TPS/TVQ, factures libres (retainer, forfait), PDF bilingue, exports CSV.
 Un seul utilisateur, connexion par mot de passe et code TOTP.
 
 ## Stack

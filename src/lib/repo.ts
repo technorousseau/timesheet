@@ -1,6 +1,6 @@
 // Accès aux données. Toutes les requêtes SQL de l'application sont ici.
 import { getDb, tx } from './db.ts';
-import { computeTotals, serviceLine, expenseLine, nextInvoiceNumber, renderLabel, dueDate, type InvoiceLine, type TaxDef, type TaxLine } from './invoice.ts';
+import { computeTotals, serviceLine, expenseLine, nextInvoiceNumber, renderLabel, relabelMonth, dueDate, type InvoiceLine, type TaxDef, type TaxLine } from './invoice.ts';
 
 const db = () => getDb();
 type Row = Record<string, unknown>;
@@ -318,6 +318,7 @@ export interface Invoice {
   paid_date: string | null;
   lines: (InvoiceLine & { id: number })[];
   terms_days: number;
+  free: number; // 1 : facture libre, lignes saisies à la main
 }
 
 function rowToInvoice(r: Row): Invoice {
@@ -329,6 +330,7 @@ function rowToInvoice(r: Row): Invoice {
     unitPriceCents: l.unit_price_cents as number,
     amountCents: l.amount_cents as number,
     taxable: !!l.taxable,
+    flat: !!l.flat,
   }));
   const issue = r.issue_date as string;
   const due = r.due_date as string;
@@ -391,67 +393,126 @@ export function draftPreview(clientId: number, periodStart: string, periodEnd: s
   return { projects, expenses, lines, totals: computeTotals(lines, taxDefsFor(clientId)) };
 }
 
+/** Insère un brouillon : numéro, émetteur, client et taxes sont figés ici. À appeler dans une transaction. */
+function insertDraft(d: { clientId: number; periodStart: string; periodEnd: string; issueDate: string; extraInfo: string; free: boolean; lines: (InvoiceLine & { projectId?: number })[] }): number {
+  const client = getClient(d.clientId);
+  if (!client) throw new Error('Client introuvable');
+  const totals = computeTotals(d.lines, taxDefsFor(d.clientId));
+  const company = getSetting<Company>('company');
+  const inv = getSetting<InvoiceSettings>('invoice');
+  const billTo: BillTo = { name: client.name, address: client.address, phone: client.phone, attention: client.attention };
+  const r = db()
+    .prepare(
+      `INSERT INTO invoices (number, client_id, status, period_start, period_end, issue_date, due_date, subject, extra_info, notes, issuer, bill_to, taxes, subtotal_cents, total_cents, free)
+       VALUES (?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      nextNumber(parseInt(d.issueDate.slice(0, 4), 10)),
+      d.clientId,
+      d.periodStart,
+      d.periodEnd,
+      d.issueDate,
+      dueDate(d.issueDate, client.terms_days),
+      inv.subject ?? '',
+      d.extraInfo,
+      inv.notes ?? '',
+      JSON.stringify({ ...company, taxNumbers: getSetting('tax_numbers') }),
+      JSON.stringify(billTo),
+      JSON.stringify(totals.taxes),
+      totals.subtotalCents,
+      totals.totalCents,
+      d.free ? 1 : 0,
+    );
+  const id = Number(r.lastInsertRowid);
+  insertLines(id, d.lines);
+  return id;
+}
+
+function insertLines(invoiceId: number, lines: (InvoiceLine & { projectId?: number })[]) {
+  const ins = db().prepare('INSERT INTO invoice_lines (invoice_id, position, kind, description, minutes, unit_price_cents, amount_cents, taxable, project_id, flat) VALUES (?,?,?,?,?,?,?,?,?,?)');
+  lines.forEach((l, i) => ins.run(invoiceId, i, l.kind, l.description, l.minutes, l.unitPriceCents, l.amountCents, l.taxable ? 1 : 0, l.projectId ?? null, l.flat ? 1 : 0));
+}
+
+function linkTime(invoiceId: number, projects: UnbilledProject[]) {
+  const link = db().prepare('UPDATE time_entries SET invoice_id = ? WHERE id = ?');
+  for (const u of projects) for (const eid of u.entryIds) link.run(invoiceId, eid);
+}
+
 /** Crée un brouillon avec tout le temps et les dépenses non facturés du client pour la période. */
 export function createDraftInvoice(clientId: number, periodStart: string, periodEnd: string, issueDate: string): number {
   return tx(() => {
-    const client = getClient(clientId);
-    if (!client) throw new Error('Client introuvable');
-    const { projects, expenses, lines, totals } = draftPreview(clientId, periodStart, periodEnd);
+    if (!getClient(clientId)) throw new Error('Client introuvable');
+    const { projects, expenses, lines } = draftPreview(clientId, periodStart, periodEnd);
     if (lines.length === 0) throw new Error('Rien à facturer pour cette période.');
-    const company = getSetting<Company>('company');
-    const inv = getSetting<InvoiceSettings>('invoice');
-    const billTo: BillTo = { name: client.name, address: client.address, phone: client.phone, attention: client.attention };
-    const r = db()
-      .prepare(
-        `INSERT INTO invoices (number, client_id, status, period_start, period_end, issue_date, due_date, subject, extra_info, notes, issuer, bill_to, taxes, subtotal_cents, total_cents)
-         VALUES (?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        nextNumber(parseInt(issueDate.slice(0, 4), 10)),
-        clientId,
-        periodStart,
-        periodEnd,
-        issueDate,
-        dueDate(issueDate, client.terms_days),
-        inv.subject ?? '',
-        [...new Set(projects.map((u) => (u.project.invoice_info ?? '').trim()).filter(Boolean))].join('\n'),
-        inv.notes ?? '',
-        JSON.stringify({ ...company, taxNumbers: getSetting('tax_numbers') }),
-        JSON.stringify(billTo),
-        JSON.stringify(totals.taxes),
-        totals.subtotalCents,
-        totals.totalCents,
-      );
-    const id = Number(r.lastInsertRowid);
-    const insLine = db().prepare('INSERT INTO invoice_lines (invoice_id, position, kind, description, minutes, unit_price_cents, amount_cents, taxable, project_id) VALUES (?,?,?,?,?,?,?,?,?)');
-    projects.forEach((u, i) => {
-      const l = lines[i];
-      insLine.run(id, i, l.kind, l.description, l.minutes, l.unitPriceCents, l.amountCents, l.taxable ? 1 : 0, u.project.id);
+    const owners = [...projects.map((u) => u.project.id), ...expenses.map((e) => e.project_id)];
+    const id = insertDraft({
+      clientId, periodStart, periodEnd, issueDate, free: false,
+      extraInfo: [...new Set(projects.map((u) => (u.project.invoice_info ?? '').trim()).filter(Boolean))].join('\n'),
+      lines: lines.map((l, i) => ({ ...l, projectId: owners[i] })),
     });
-    expenses.forEach((e, j) => {
-      const l = lines[projects.length + j];
-      insLine.run(id, projects.length + j, l.kind, l.description, 0, l.unitPriceCents, l.amountCents, l.taxable ? 1 : 0, e.project_id);
-    });
-    const linkTime = db().prepare('UPDATE time_entries SET invoice_id = ? WHERE id = ?');
-    for (const u of projects) for (const eid of u.entryIds) linkTime.run(id, eid);
+    linkTime(id, projects);
     const linkExp = db().prepare('UPDATE expenses SET invoice_id = ? WHERE id = ?');
     for (const e of expenses) linkExp.run(id, e.id);
     return id;
   });
 }
 
-/** Brouillon seulement : textes, dates, descriptions et taux des lignes. Recalcule les totaux. */
+/**
+ * Facture libre (retainer, forfait) : lignes saisies à la main, indépendantes de la feuille de temps.
+ * `coverTime` rattache le temps non facturé de la période à la facture, sans changer son montant,
+ * pour qu'il ne reste pas « à facturer ». Les dépenses ne sont jamais rattachées.
+ */
+export function createFreeInvoice(d: { clientId: number; periodStart: string; periodEnd: string; issueDate: string; extraInfo: string; lines: InvoiceLine[]; coverTime: boolean }): number {
+  return tx(() => {
+    if (d.lines.length === 0) throw new Error('Ajoute au moins une ligne.');
+    const id = insertDraft({ ...d, free: true });
+    if (d.coverTime) linkTime(id, unbilledFor(d.clientId, d.periodStart, d.periodEnd).projects);
+    return id;
+  });
+}
+
+/** Dernière facture libre (ou importée de Harvest) du client : sert de modèle pour la suivante. */
+export function lastFreeInvoice(clientId: number): Invoice | undefined {
+  const r = db()
+    .prepare("SELECT id FROM invoices WHERE client_id = ? AND status != 'void' AND (free = 1 OR harvest_id IS NOT NULL) ORDER BY issue_date DESC, number DESC LIMIT 1")
+    .get(clientId) as { id: number } | undefined;
+  return r ? getInvoice(r.id) : undefined;
+}
+
+/** Lignes proposées : celles de la dernière facture (mois mis à jour), sinon une ligne par projet actif. */
+export function suggestFreeLines(clientId: number, periodStart: string): { source?: Invoice; lines: { description: string; minutes: number | null; unitPriceCents: number }[]; extraInfo: string } {
+  const source = lastFreeInvoice(clientId);
+  const projects = listProjects({ clientId });
+  const extraInfo = source?.extra_info || (projects.length === 1 ? (projects[0].invoice_info ?? '') : '');
+  const services = source?.lines.filter((l) => l.kind === 'service') ?? [];
+  if (services.length) {
+    return { source, extraInfo, lines: services.map((l) => ({ description: relabelMonth(l.description.replace(/\s*\n\s*/g, ' '), periodStart), minutes: l.flat ? null : l.minutes, unitPriceCents: l.unitPriceCents })) };
+  }
+  const lines = projects.map((project) => {
+    const l = lineForProject({ project, minutes: 0, entryIds: [] }, periodStart);
+    return { description: l.description, minutes: 0, unitPriceCents: l.unitPriceCents };
+  });
+  return { extraInfo, lines };
+}
+
+/** Brouillon seulement : textes, dates, descriptions et taux des lignes. Recalcule les totaux. `freeLines` remplace toutes les lignes d'une facture libre. */
 export function updateDraft(
   id: number,
-  patch: { subject: string; extraInfo?: string; notes: string; issueDate: string; dueDate: string; lines: { id: number; description: string; unitPriceCents: number }[] },
+  patch: { subject: string; extraInfo?: string; notes: string; issueDate: string; dueDate: string; lines: { id: number; description: string; unitPriceCents: number }[]; freeLines?: InvoiceLine[] },
 ) {
   tx(() => {
     const inv = getInvoice(id);
     if (!inv || inv.status !== 'draft') throw new Error('Seul un brouillon est modifiable.');
+    if (patch.freeLines) {
+      if (!inv.free) throw new Error('Les heures de cette facture viennent de la feuille de temps.');
+      if (patch.freeLines.length === 0) throw new Error('Garde au moins une ligne.');
+      db().prepare('DELETE FROM invoice_lines WHERE invoice_id = ?').run(id);
+      insertLines(id, patch.freeLines);
+    }
     const upd = db().prepare('UPDATE invoice_lines SET description = ?, unit_price_cents = ?, amount_cents = ? WHERE id = ? AND invoice_id = ?');
     for (const p of patch.lines) {
       const line = inv.lines.find((l) => l.id === p.id);
-      if (!line) continue;
+      if (!line || inv.free) continue;
       const updated = line.kind === 'service' ? serviceLine(p.description, line.minutes, p.unitPriceCents) : expenseLine(p.description, p.unitPriceCents, line.taxable);
       upd.run(updated.description, updated.unitPriceCents, updated.amountCents, p.id, id);
     }

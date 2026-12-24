@@ -1,0 +1,22 @@
+---
+// Lignes d'une facture libre. Toujours quelques rangées vides de plus ; une rangée vidée est retirée.
+import type { FreeRow } from '../lib/validate.ts';
+interface Props { rows: FreeRow[] }
+const { rows } = Astro.props;
+const shown = [...rows, ...Array.from({ length: 3 }, () => ({ description: '', hours: '', price: '' }))];
+---
+<div class="table-wrap" style="margin-top:16px">
+  <table>
+    <thead><tr><th>Description</th><th class="num">Heures</th><th class="num">Taux ou montant</th></tr></thead>
+    <tbody>
+      {shown.map((r, i) => (
+        <tr>
+          <td><input name="l_desc" value={r.description} aria-label={`Description, ligne ${i + 1}`} style="width:100%;min-width:12em" /></td>
+          <td class="num"><input name="l_hours" value={r.hours} inputmode="decimal" placeholder="forfait" aria-label={`Heures, ligne ${i + 1}`} style="width:6em;text-align:right" /></td>
+          <td class="num"><input name="l_price" value={r.price} inputmode="decimal" aria-label={`Taux ou montant, ligne ${i + 1}`} style="width:8em;text-align:right" /></td>
+        </tr>
+      ))}
+    </tbody>
+  </table>
+</div>
+<p class="muted">Avec des heures : heures × taux horaire. Sans heures : montant forfaitaire. Vide une rangée pour la retirer.</p>

@@ -13,6 +13,8 @@ export interface InvoiceLine {
   unitPriceCents: number;
   amountCents: number;
   taxable: boolean;
+  /** Service à montant forfaitaire : quantité 1, aucune heure. */
+  flat?: boolean;
 }
 
 export interface TaxDef {
@@ -44,6 +46,11 @@ export function serviceLine(description: string, minutes: number, hourlyRateCent
     amountCents: amountForMinutes(minutes, hourlyRateCents),
     taxable: true,
   };
+}
+
+/** Service à montant fixe (forfait, retainer sans heures). */
+export function flatLine(description: string, amountCents: number): InvoiceLine {
+  return { kind: 'service', description, minutes: 0, unitPriceCents: amountCents, amountCents, taxable: true, flat: true };
 }
 
 export function expenseLine(description: string, amountCents: number, taxable: boolean): InvoiceLine {
@@ -83,6 +90,20 @@ export function renderLabel(template: string, periodStart: string, vars: { proje
     .replaceAll('{projet}', vars.project ?? '')
     .replaceAll('{poste}', vars.role ?? '')
     .trim();
+}
+
+/** Met à jour « November 2026 » ou « novembre 2026 » dans un libellé repris d'une facture précédente. */
+export function relabelMonth(description: string, periodStart: string): string {
+  let out = description;
+  for (const lang of ['en', 'fr'] as const) {
+    const names = Array.from({ length: 12 }, (_, i) => monthName(`2000-${String(i + 1).padStart(2, '0')}-01`, lang)).join('|');
+    out = out.replace(new RegExp(`(?<!\\p{L})(${names})\\s+\\d{4}(?!\\d)`, lang === 'en' ? 'gu' : 'giu'), (_m, name: string) => {
+      const month = monthName(periodStart, lang);
+      const cased = name[0] === name[0].toUpperCase() ? month[0].toUpperCase() + month.slice(1) : month;
+      return `${cased} ${periodStart.slice(0, 4)}`;
+    });
+  }
+  return out;
 }
 
 export function dueDate(issueIso: string, termsDays: number): string {

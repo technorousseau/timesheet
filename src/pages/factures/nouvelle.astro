@@ -36,6 +36,7 @@ const totals = preview?.totals;
 <Layout title="Nouvelle facture">
   <p><a href="/factures">← Factures</a></p>
   <h1>Nouvelle facture</h1>
+  <p class="muted">À partir de la feuille de temps. Pour un retainer ou un forfait : <a href={`/factures/libre?client=${clientId}`}>facture libre</a>.</p>
   <form method="get" class="card">
     <div class="row">
       <label>Client

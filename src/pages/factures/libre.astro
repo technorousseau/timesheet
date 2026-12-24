@@ -1,0 +1,96 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import FreeLines from '../../components/FreeLines.astro';
+import { listClients, getClient, createFreeInvoice, lastFreeInvoice, previewNextNumber, suggestFreeLines, unbilledFor } from '../../lib/repo.ts';
+import { formatHours } from '../../lib/money.ts';
+import { addDays, isIsoDate, monthBounds, previousMonth, todayLocal } from '../../lib/dates.ts';
+import { bool, intParam, str, withMessage } from '../../lib/form.ts';
+import { freeLinesFromRows, freeRowsFromForm, type FreeRow } from '../../lib/validate.ts';
+
+const today = todayLocal();
+const q = Astro.url.searchParams;
+const clients = listClients();
+let clientId = intParam(q.get('client') ?? '') || clients[0]?.id || 0;
+const monthOf = (iso: string) => monthBounds(parseInt(iso.slice(0, 4), 10), parseInt(iso.slice(5, 7), 10));
+
+// Par défaut : le mois qui suit la dernière facture du même genre, sans dépasser le mois courant.
+const last = lastFreeInvoice(clientId);
+const following = last ? monthOf(addDays(monthOf(last.period_start).end, 1)) : previousMonth(today);
+const period = following.start > today ? monthOf(today) : following;
+let du = isIsoDate(q.get('du')) ? q.get('du')! : period.start;
+let au = isIsoDate(q.get('au')) ? q.get('au')! : period.end;
+let emise = isIsoDate(q.get('emise')) ? q.get('emise')! : today;
+let rows: FreeRow[] | null = null;
+let extraInfo = '';
+let cover = false;
+let error = '';
+
+if (Astro.request.method === 'POST') {
+  const fd = await Astro.request.formData();
+  clientId = intParam(str(fd, 'client'));
+  du = str(fd, 'du'); au = str(fd, 'au'); emise = str(fd, 'emise');
+  rows = freeRowsFromForm(fd);
+  extraInfo = str(fd, 'extra_info').replace(/\r\n/g, '\n');
+  cover = !!bool(fd, 'couvrir');
+  let id = 0;
+  try {
+    if (!isIsoDate(du) || !isIsoDate(au) || !isIsoDate(emise) || du > au) throw new Error('Dates invalides.');
+    id = createFreeInvoice({ clientId, periodStart: du, periodEnd: au, issueDate: emise, extraInfo, lines: freeLinesFromRows(rows), coverTime: cover });
+  } catch (e) {
+    error = (e as Error).message; // on réaffiche la saisie telle quelle
+  }
+  if (id) return Astro.redirect(withMessage(`/factures/${id}`, 'Brouillon créé. Vérifie-le, puis émets-le.'), 303);
+}
+
+const client = getClient(clientId);
+const valid = isIsoDate(du) && isIsoDate(au) && isIsoDate(emise) && du <= au;
+const suggestion = client && valid ? suggestFreeLines(clientId, du) : null;
+if (!rows) {
+  rows = (suggestion?.lines ?? []).map((l) => ({ description: l.description, hours: l.minutes ? formatHours(l.minutes) : '', price: l.minutes === 0 ? '' : (l.unitPriceCents / 100).toFixed(2).replace('.', ',') })); // aucune facture modèle : prix vide, pour ne pas facturer un taux horaire comme forfait
+  extraInfo = suggestion?.extraInfo ?? '';
+}
+const unbilled = client && valid ? unbilledFor(clientId, du, au).projects.reduce((s, u) => s + u.minutes, 0) : 0;
+---
+<Layout title="Facture libre">
+  <p><a href="/factures">← Factures</a></p>
+  <h1>Facture libre</h1>
+  <p class="muted">Pour un retainer ou un forfait : tu écris les lignes toi-même. Pour facturer les heures saisies : <a href={`/factures/nouvelle?client=${clientId}`}>facture à partir du temps</a>.</p>
+  {error && <p class="flash err" role="alert">{error}</p>}
+  <form method="get" class="card">
+    <div class="row">
+      <label>Client
+        <select name="client">
+          {clients.map((c) => <option value={c.id} selected={c.id === clientId}>{c.name}</option>)}
+        </select>
+      </label>
+      <label>Période du <input type="date" name="du" value={du} /></label>
+      <label>Au <input type="date" name="au" value={au} /></label>
+      <label>Date d'émission <input type="date" name="emise" value={emise} /></label>
+      <button class="secondary" type="submit">Appliquer</button>
+    </div>
+    <p class="muted">Change le client ou les dates, puis « Appliquer », avant de modifier les lignes.</p>
+  </form>
+
+  {client && valid && (
+    <form method="post" action="/factures/libre" class="card">
+      <h2 style="margin-top:0">{previewNextNumber(emise)} · {client.name}</h2>
+      <p class="muted">Période du {du} au {au} · émise le {emise}</p>
+      {suggestion?.source && <p class="muted">Lignes reprises de la facture {suggestion.source.number}. Ajuste-les au besoin.</p>}
+      <input type="hidden" name="client" value={clientId} />
+      <input type="hidden" name="du" value={du} />
+      <input type="hidden" name="au" value={au} />
+      <input type="hidden" name="emise" value={emise} />
+      <FreeLines rows={rows} />
+      <label>Infos complémentaires (facultatif, affichées sous le sujet)
+        <textarea name="extra_info">{extraInfo}</textarea>
+      </label>
+      {unbilled > 0 && (
+        <>
+          <p><label class="check"><input type="checkbox" name="couvrir" checked={cover} /> Cette facture couvre les {formatHours(unbilled)} h non facturées de la période</label></p>
+          <p class="muted">Coché : ces heures sortent du « Non facturé » et se verrouillent, sans changer le montant. Décoché : elles restent à facturer.</p>
+        </>
+      )}
+      <p><button type="submit">Créer le brouillon</button> <span class="muted">Les taxes du client s'ajoutent au brouillon.</span></p>
+    </form>
+  )}
+</Layout>

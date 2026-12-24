@@ -154,6 +154,11 @@ const MIGRATIONS: string[] = [
   ALTER TABLE projects ADD COLUMN invoice_info TEXT NOT NULL DEFAULT '';
   ALTER TABLE invoices ADD COLUMN extra_info TEXT NOT NULL DEFAULT '';
   `,
+  // 4 : factures libres (retainer, forfait) : lignes saisies à la main, sans partir de la feuille de temps.
+  `
+  ALTER TABLE invoices ADD COLUMN free INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE invoice_lines ADD COLUMN flat INTEGER NOT NULL DEFAULT 0; -- 1 : montant forfaitaire (quantité 1, aucune heure)
+  `,
 ];
 
 let db: DatabaseSync | null = null;

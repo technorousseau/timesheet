@@ -18,7 +18,10 @@ const report = taxReport(rStart, rEnd);
 <Layout title="Factures">
   <div class="spread">
     <h1>Factures</h1>
-    <a class="button" href="/factures/nouvelle">Nouvelle facture</a>
+    <div class="row">
+      <a class="button secondary" href="/factures/libre">Facture libre</a>
+      <a class="button" href="/factures/nouvelle">Nouvelle facture</a>
+    </div>
   </div>
 
   {unbilled.length > 0 && (

@@ -65,6 +65,13 @@ export function parseHours(input: string | null | undefined): number | null {
   return Math.round(parseFloat(dec) * 60);
 }
 
+/** Heures d'une ligne de facture : comme parseHours, mais sans limite de 99 h. */
+export function parseInvoiceHours(input: string): number | null {
+  const s = input.trim().toLowerCase().replace(/\s/g, '').replace(/h$/, '').replace(',', '.');
+  if (/^\d{1,4}(\.\d{1,2})?$/.test(s)) return Math.round(parseFloat(s) * 60);
+  return parseHours(input);
+}
+
 export function formatHours(minutes: number): string {
   const h = minutes / 60;
   return h.toLocaleString('fr-CA', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
